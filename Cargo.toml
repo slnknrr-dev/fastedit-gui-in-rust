@@ -1,0 +1,20 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+authors = ["Yury Slinkin"]
+repository = "https://github.com/slnknrr-dev/fastedit-gui-in-rust"
+publish = false
+
+[workspace.dependencies]
+fast-core = { path = "crates/fast-core" }
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

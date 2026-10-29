@@ -1,0 +1,744 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Profiles, settings and the command line of fast.
+//!
+//! Settings are resolved in this order, later wins:
+//! defaults < profile < config file (slow only) < environment < options.
+
+use std::path::PathBuf;
+
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Behaviour chosen by the executable name: copy or rename the binary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Profile {
+    /// Plain editor. Reads no config, saves nothing.
+    Fast,
+    /// fast + file tree + highlighting.
+    Code,
+    /// Notes mode.
+    Note,
+    /// Reads `%APPDATA%\fast\config.toml`.
+    Slow,
+}
+
+impl Profile {
+    pub fn from_exe(path: &str) -> Profile {
+        let file = path
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or(path)
+            .to_ascii_lowercase();
+        let stem = file.strip_suffix(".exe").unwrap_or(&file);
+        match stem {
+            "fcode" => Profile::Code,
+            "fnote" => Profile::Note,
+            "slow" => Profile::Slow,
+            _ => Profile::Fast,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Profile::Fast => "fast",
+            Profile::Code => "fcode",
+            Profile::Note => "fnote",
+            Profile::Slow => "slow",
+        }
+    }
+
+    pub fn reads_config(self) -> bool {
+        self == Profile::Slow
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Text,
+    Hex,
+    Markdown,
+    Calc,
+    Notes,
+    Paint,
+    TimeTravel,
+}
+
+impl Mode {
+    pub fn parse(s: &str) -> Option<Mode> {
+        Some(match s {
+            "text" => Mode::Text,
+            "hex" => Mode::Hex,
+            "md" | "markdown" => Mode::Markdown,
+            "calc" => Mode::Calc,
+            "notes" => Mode::Notes,
+            "paint" | "image" => Mode::Paint,
+            "time-travel" | "time" => Mode::TimeTravel,
+            _ => return None,
+        })
+    }
+
+    /// Modes that fast Pro adds.
+    pub fn is_pro(self) -> bool {
+        matches!(
+            self,
+            Mode::Calc | Mode::Notes | Mode::Paint | Mode::TimeTravel
+        )
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Mode::Text => "Text",
+            Mode::Hex => "Hex editor",
+            Mode::Markdown => "Markdown preview",
+            Mode::Calc => "Calc preview",
+            Mode::Notes => "Notes",
+            Mode::Paint => "Image editor",
+            Mode::TimeTravel => "Git time travel",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Theme {
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Corners {
+    Square,
+    Round,
+}
+
+/// 0xRRGGBB
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rgb(pub u32);
+
+impl Rgb {
+    pub fn parse(s: &str) -> Option<Rgb> {
+        let h = s.trim().trim_start_matches('#');
+        if h.len() != 6 {
+            return None;
+        }
+        u32::from_str_radix(h, 16).ok().map(Rgb)
+    }
+
+    /// Win32 COLORREF: 0x00BBGGRR.
+    pub fn colorref(self) -> u32 {
+        let r = (self.0 >> 16) & 0xff;
+        let g = (self.0 >> 8) & 0xff;
+        let b = self.0 & 0xff;
+        r | (g << 8) | (b << 16)
+    }
+}
+
+/// Title bar or border color.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameColor {
+    System,
+    Accent,
+    None,
+    Rgb(Rgb),
+}
+
+impl FrameColor {
+    fn parse(s: &str) -> Option<FrameColor> {
+        Some(match s {
+            "system" | "default" => FrameColor::System,
+            "accent" => FrameColor::Accent,
+            "none" => FrameColor::None,
+            _ => FrameColor::Rgb(Rgb::parse(s)?),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FontSpec {
+    pub family: String,
+    pub size_pt: f32,
+    pub bold: bool,
+    pub italic: bool,
+}
+
+impl FontSpec {
+    /// "FAMILY[:SIZE[:STYLE]]", for example "Cascadia Mono:11:Bold Italic".
+    pub fn parse(s: &str) -> Option<FontSpec> {
+        let mut it = s.split(':');
+        let family = it.next()?.trim().to_string();
+        if family.is_empty() {
+            return None;
+        }
+        let size_pt = match it.next() {
+            Some(x) => x
+                .trim()
+                .parse::<f32>()
+                .ok()
+                .filter(|v| *v >= 4.0 && *v <= 200.0)?,
+            None => 11.0,
+        };
+        let style = it.next().unwrap_or("").to_ascii_lowercase();
+        Some(FontSpec {
+            family,
+            size_pt,
+            bold: style.contains("bold"),
+            italic: style.contains("italic"),
+        })
+    }
+
+    pub fn to_arg(&self) -> String {
+        let style = match (self.bold, self.italic) {
+            (false, false) => "",
+            (true, false) => ":Bold",
+            (false, true) => ":Italic",
+            (true, true) => ":Bold Italic",
+        };
+        format!("{}:{}{}", self.family, self.size_pt, style)
+    }
+}
+
+impl Default for FontSpec {
+    fn default() -> Self {
+        FontSpec {
+            family: "Consolas".into(),
+            size_pt: 11.0,
+            bold: false,
+            italic: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    pub profile: Profile,
+    pub mode: Mode,
+    pub highlight: bool,
+    pub line_numbers: bool,
+    pub tree: bool,
+    pub split: bool,
+    pub wrap: bool,
+    pub status_bar: bool,
+    pub zoom: u16,
+    pub font: FontSpec,
+    pub theme: Theme,
+    pub fg: Option<Rgb>,
+    pub bg: Option<Rgb>,
+    pub selection: Option<Rgb>,
+    pub caption: FrameColor,
+    pub caption_text: Option<Rgb>,
+    pub border: FrameColor,
+    pub corners: Corners,
+    pub readonly: bool,
+    pub menubar_on_alt: bool,
+    pub pin: Option<PathBuf>,
+    pub files: Vec<PathBuf>,
+    /// Config file that was read (slow only).
+    pub config: Option<PathBuf>,
+    /// Problems in the config file or environment; they never stop the start.
+    pub warnings: Vec<String>,
+}
+
+impl Settings {
+    pub fn for_profile(profile: Profile) -> Settings {
+        let mut s = Settings {
+            profile,
+            mode: Mode::Text,
+            highlight: false,
+            line_numbers: false,
+            tree: false,
+            split: false,
+            wrap: false,
+            status_bar: true,
+            zoom: 100,
+            font: FontSpec::default(),
+            theme: Theme::System,
+            fg: None,
+            bg: None,
+            selection: None,
+            caption: FrameColor::System,
+            caption_text: None,
+            border: FrameColor::System,
+            corners: Corners::Square,
+            readonly: false,
+            menubar_on_alt: true,
+            pin: None,
+            files: Vec::new(),
+            config: None,
+            warnings: Vec::new(),
+        };
+        match profile {
+            Profile::Fast => {}
+            Profile::Code => {
+                s.highlight = true;
+                s.line_numbers = true;
+                s.tree = true;
+            }
+            Profile::Note => {
+                s.mode = Mode::Notes;
+                s.tree = true;
+                s.wrap = true;
+            }
+            Profile::Slow => {
+                s.highlight = true;
+                s.line_numbers = true;
+                s.tree = true;
+            }
+        }
+        s
+    }
+
+    /// Set one setting by its canonical key. Used by the config file,
+    /// the environment and the options alike.
+    pub fn set(&mut self, key: &str, value: &str) -> Result<(), String> {
+        let v = value.trim();
+        let bad = || format!("invalid value for {key}: {v:?}");
+        match key {
+            "mode" => self.mode = Mode::parse(v).ok_or_else(bad)?,
+            "highlight" => self.highlight = parse_bool(v).ok_or_else(bad)?,
+            "line-numbers" => self.line_numbers = parse_bool(v).ok_or_else(bad)?,
+            "tree" => self.tree = parse_bool(v).ok_or_else(bad)?,
+            "split" => self.split = parse_bool(v).ok_or_else(bad)?,
+            "wrap" => self.wrap = parse_bool(v).ok_or_else(bad)?,
+            "status-bar" => self.status_bar = parse_bool(v).ok_or_else(bad)?,
+            "readonly" => self.readonly = parse_bool(v).ok_or_else(bad)?,
+            "menubar-on-alt" => self.menubar_on_alt = parse_bool(v).ok_or_else(bad)?,
+            "zoom" => {
+                self.zoom = v
+                    .trim_end_matches('%')
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|z| (10..=500).contains(z))
+                    .ok_or_else(bad)?
+            }
+            "font" => self.font = FontSpec::parse(v).ok_or_else(bad)?,
+            "theme" => {
+                self.theme = match v {
+                    "system" => Theme::System,
+                    "light" => Theme::Light,
+                    "dark" => Theme::Dark,
+                    _ => return Err(bad()),
+                }
+            }
+            "fg" => self.fg = Some(Rgb::parse(v).ok_or_else(bad)?),
+            "bg" => self.bg = Some(Rgb::parse(v).ok_or_else(bad)?),
+            "selection" => self.selection = Some(Rgb::parse(v).ok_or_else(bad)?),
+            "caption" => {
+                self.caption = FrameColor::parse(v)
+                    .filter(|c| *c != FrameColor::None)
+                    .ok_or_else(bad)?
+            }
+            "caption-text" => self.caption_text = Some(Rgb::parse(v).ok_or_else(bad)?),
+            "border" => self.border = FrameColor::parse(v).ok_or_else(bad)?,
+            "corners" => {
+                self.corners = match v {
+                    "square" => Corners::Square,
+                    "round" => Corners::Round,
+                    _ => return Err(bad()),
+                }
+            }
+            "pin" => self.pin = Some(PathBuf::from(v)),
+            _ => return Err(format!("unknown setting: {key}")),
+        }
+        Ok(())
+    }
+}
+
+fn parse_bool(v: &str) -> Option<bool> {
+    match v.to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Action {
+    Run(Box<Settings>),
+    Help,
+    Version,
+}
+
+/// Environment variables and the settings they map to.
+pub const ENV_KEYS: &[(&str, &str)] = &[
+    ("FAST_MODE", "mode"),
+    ("FAST_HIGHLIGHT", "highlight"),
+    ("FAST_LINE_NUMBERS", "line-numbers"),
+    ("FAST_TREE", "tree"),
+    ("FAST_WRAP", "wrap"),
+    ("FAST_ZOOM", "zoom"),
+    ("FAST_FONT", "font"),
+    ("FAST_THEME", "theme"),
+    ("FAST_FG", "fg"),
+    ("FAST_BG", "bg"),
+    ("FAST_SELECTION", "selection"),
+    ("FAST_CAPTION", "caption"),
+    ("FAST_CAPTION_TEXT", "caption-text"),
+    ("FAST_BORDER", "border"),
+    ("FAST_CORNERS", "corners"),
+];
+
+/// Resolve settings for one start.
+///
+/// - `exe`: path or name of the executable (argv\[0\]).
+/// - `args`: options and files, without argv\[0\].
+/// - `env`: reads an environment variable.
+/// - `read_config`: reads the config file at a path; `None` if it is missing.
+/// - `default_config`: the default config path for slow.
+pub fn resolve(
+    exe: &str,
+    args: &[String],
+    env: &dyn Fn(&str) -> Option<String>,
+    read_config: &dyn Fn(&std::path::Path) -> Option<String>,
+    default_config: Option<PathBuf>,
+) -> Result<Action, String> {
+    let profile = Profile::from_exe(exe);
+    let mut s = Settings::for_profile(profile);
+
+    // Pass 1: options that change how the rest is read.
+    let mut config_path = default_config;
+    let mut no_config = false;
+    let mut i = 0;
+    while i < args.len() {
+        let (name, inline) = split_opt(&args[i]);
+        match name {
+            "-h" | "--help" | "/?" => return Ok(Action::Help),
+            "-V" | "--version" => return Ok(Action::Version),
+            "--no-config" => no_config = true,
+            "--config" => {
+                let v = match inline {
+                    Some(v) => v.to_string(),
+                    None => {
+                        i += 1;
+                        args.get(i).cloned().ok_or("--config needs a path")?
+                    }
+                };
+                config_path = Some(PathBuf::from(v));
+            }
+            "--" => break,
+            _ => {}
+        }
+        i += 1;
+    }
+
+    // Config file: only the slow profile reads one.
+    if profile.reads_config() && !no_config {
+        if let Some(path) = config_path {
+            if let Some(text) = read_config(&path) {
+                for (line_no, key, value) in parse_config(&text) {
+                    if let Err(e) = s.set(&key, &value) {
+                        s.warnings
+                            .push(format!("{}:{line_no}: {e}", path.display()));
+                    }
+                }
+                s.config = Some(path);
+            }
+        }
+    }
+
+    // Environment.
+    for (var, key) in ENV_KEYS {
+        if let Some(v) = env(var) {
+            if let Err(e) = s.set(key, &v) {
+                s.warnings.push(format!("{var}: {e}"));
+            }
+        }
+    }
+    if let Some(v) = env("FAST_DISABLE_MENUBAR_ON_ALT") {
+        match parse_bool(&v) {
+            Some(b) => s.menubar_on_alt = !b,
+            None => s
+                .warnings
+                .push(format!("FAST_DISABLE_MENUBAR_ON_ALT: invalid value {v:?}")),
+        }
+    }
+
+    // Options.
+    let mut i = 0;
+    let mut only_files = false;
+    while i < args.len() {
+        let arg = &args[i];
+        if only_files || !arg.starts_with('-') || arg == "-" {
+            s.files.push(PathBuf::from(arg));
+            i += 1;
+            continue;
+        }
+        let (name, inline) = split_opt(arg);
+        let value = |i: &mut usize| -> Result<String, String> {
+            if let Some(v) = inline {
+                return Ok(v.to_string());
+            }
+            *i += 1;
+            args.get(*i)
+                .cloned()
+                .ok_or_else(|| format!("{name} needs a value"))
+        };
+        let flag = |s: &mut Settings, k: &str, v: &str| s.set(k, v);
+        match name {
+            "--" => only_files = true,
+            "--no-config" => {}
+            "--config" => {
+                value(&mut i)?;
+            }
+            "--text" => flag(&mut s, "mode", "text")?,
+            "--hex" => flag(&mut s, "mode", "hex")?,
+            "--md" | "--markdown" => flag(&mut s, "mode", "md")?,
+            "--calc" => flag(&mut s, "mode", "calc")?,
+            "--notes" => flag(&mut s, "mode", "notes")?,
+            "--paint" => flag(&mut s, "mode", "paint")?,
+            "--time-travel" => flag(&mut s, "mode", "time-travel")?,
+            "--mode" => s.set("mode", &value(&mut i)?)?,
+            "--enable-highlight" => flag(&mut s, "highlight", "true")?,
+            "--disable-highlight" => flag(&mut s, "highlight", "false")?,
+            "--line-numbers" => flag(&mut s, "line-numbers", "true")?,
+            "--no-line-numbers" => flag(&mut s, "line-numbers", "false")?,
+            "--tree" => flag(&mut s, "tree", "true")?,
+            "--no-tree" => flag(&mut s, "tree", "false")?,
+            "--split" => flag(&mut s, "split", "true")?,
+            "--no-split" => flag(&mut s, "split", "false")?,
+            "--wrap" => flag(&mut s, "wrap", "true")?,
+            "--no-wrap" => flag(&mut s, "wrap", "false")?,
+            "--no-status-bar" => flag(&mut s, "status-bar", "false")?,
+            "-r" | "--readonly" => flag(&mut s, "readonly", "true")?,
+            "--pin" => {
+                let v = value(&mut i)?;
+                s.set("pin", &v)?;
+                s.tree = true;
+            }
+            "--zoom" | "--font" | "--theme" | "--fg" | "--bg" | "--selection" | "--caption"
+            | "--caption-text" | "--border" | "--corners" => {
+                let v = value(&mut i)?;
+                s.set(&name[2..], &v)?;
+            }
+            _ => return Err(format!("unknown option: {arg}")),
+        }
+        i += 1;
+    }
+    Ok(Action::Run(Box::new(s)))
+}
+
+fn split_opt(arg: &str) -> (&str, Option<&str>) {
+    if arg.starts_with("--") {
+        if let Some((n, v)) = arg.split_once('=') {
+            return (n, Some(v));
+        }
+    }
+    (arg, None)
+}
+
+/// Flat `key = value` lines. `#` starts a comment, `[sections]` are ignored,
+/// values may be quoted.
+pub fn parse_config(text: &str) -> Vec<(usize, String, String)> {
+    let mut out = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with('[') {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            let v = v.trim();
+            let v = v
+                .strip_prefix('"')
+                .and_then(|x| x.strip_suffix('"'))
+                .unwrap_or(v);
+            out.push((n + 1, k.trim().replace('_', "-"), v.to_string()));
+        }
+    }
+    out
+}
+
+/// Text of `--help` and of Help → Command Line.
+pub fn help_text(exe: &str) -> String {
+    format!(
+        "fast {VERSION} — text, hex and image editor
+
+Usage: {exe} [OPTIONS] [FILE]...
+
+Modes
+  --text                      Plain text (default)
+  --hex                       Hex editor
+  --md, --markdown            Markdown preview
+  --calc                      Calc preview in split view        [Pro]
+  --notes                     Notes: .ctb .ctd .kdbx            [Pro]
+  --paint                     Image editor: .ico .png           [Pro]
+  --time-travel               Git history in the file tree      [Pro]
+  --mode MODE                 One of the above, without dashes
+
+View
+  --enable-highlight | --disable-highlight
+  --line-numbers | --no-line-numbers
+  --tree         | --no-tree
+  --pin DIR                   Pin DIR as the tree root
+  --split        | --no-split
+  --wrap         | --no-wrap
+  --no-status-bar
+  --zoom PERCENT
+  -r, --readonly
+
+Look
+  --font \"FAMILY[:SIZE[:STYLE]]\"   e.g. \"Cascadia Mono:11:Bold\"
+  --theme system|light|dark
+  --fg COLOR  --bg COLOR  --selection COLOR      COLOR is #RRGGBB
+  --caption COLOR|accent|system      Windows 11
+  --caption-text COLOR               Windows 11
+  --border COLOR|accent|none         Windows 11
+  --corners square|round             Windows 11
+
+Config (slow only)
+  --config PATH               Read settings from PATH
+  --no-config                 Ignore the config file
+
+Other
+  -V, --version
+  -h, --help
+
+Profiles (by executable name: copy or rename the binary)
+  fast     Plain editor. Reads no config, saves nothing.
+  fcode    fast + file tree + highlighting
+  fnote    Notes mode
+  slow     Reads %APPDATA%\\fast\\config.toml
+
+Environment
+  FAST_DISABLE_MENUBAR_ON_ALT=true   Alt does not move focus to the menu bar
+  FAST_MODE FAST_HIGHLIGHT FAST_LINE_NUMBERS FAST_TREE FAST_WRAP
+  FAST_ZOOM FAST_FONT
+  FAST_THEME FAST_FG FAST_BG FAST_SELECTION FAST_CAPTION FAST_CAPTION_TEXT
+  FAST_BORDER FAST_CORNERS           Same values as the options above
+
+Precedence: options > environment > config (slow) > profile > defaults
+"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(
+        exe: &str,
+        args: &[&str],
+        env: &[(&str, &str)],
+        config: Option<&str>,
+    ) -> Result<Action, String> {
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let env: Vec<(String, String)> = env
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect();
+        let config = config.map(|s| s.to_string());
+        resolve(
+            exe,
+            &args,
+            &|k| env.iter().find(|(a, _)| a == k).map(|(_, b)| b.clone()),
+            &|_| config.clone(),
+            Some(PathBuf::from("config.toml")),
+        )
+    }
+
+    fn settings(a: Result<Action, String>) -> Settings {
+        match a.unwrap() {
+            Action::Run(s) => *s,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn profile_by_exe_name() {
+        assert_eq!(Profile::from_exe(r"C:\Tools\FCODE.EXE"), Profile::Code);
+        assert_eq!(Profile::from_exe("fnote"), Profile::Note);
+        assert_eq!(Profile::from_exe("slow.exe"), Profile::Slow);
+        assert_eq!(Profile::from_exe("notepad.exe"), Profile::Fast);
+    }
+
+    #[test]
+    fn fcode_defaults() {
+        let s = settings(run("fcode.exe", &["a.js"], &[], None));
+        assert!(s.highlight && s.tree);
+        assert_eq!(s.files, vec![PathBuf::from("a.js")]);
+    }
+
+    #[test]
+    fn options_beat_environment() {
+        let s = settings(run(
+            "fast",
+            &["--theme", "light"],
+            &[("FAST_THEME", "dark")],
+            None,
+        ));
+        assert_eq!(s.theme, Theme::Light);
+        let s = settings(run("fast", &[], &[("FAST_THEME", "dark")], None));
+        assert_eq!(s.theme, Theme::Dark);
+    }
+
+    #[test]
+    fn only_slow_reads_config() {
+        let cfg = "# look\nfont = \"Cascadia Mono:12\"\ntheme = dark\n";
+        let s = settings(run("slow.exe", &[], &[], Some(cfg)));
+        assert_eq!(s.font.family, "Cascadia Mono");
+        assert_eq!(s.theme, Theme::Dark);
+        let s = settings(run("fast.exe", &[], &[], Some(cfg)));
+        assert_eq!(s.theme, Theme::System);
+        let s = settings(run("slow.exe", &["--no-config"], &[], Some(cfg)));
+        assert_eq!(s.theme, Theme::System);
+    }
+
+    #[test]
+    fn environment_beats_config() {
+        let s = settings(run(
+            "slow",
+            &[],
+            &[("FAST_THEME", "light")],
+            Some("theme = dark"),
+        ));
+        assert_eq!(s.theme, Theme::Light);
+    }
+
+    #[test]
+    fn disable_menubar_on_alt() {
+        let s = settings(run(
+            "fast",
+            &[],
+            &[("FAST_DISABLE_MENUBAR_ON_ALT", "true")],
+            None,
+        ));
+        assert!(!s.menubar_on_alt);
+    }
+
+    #[test]
+    fn colors_and_fonts() {
+        let s = settings(run(
+            "fast",
+            &[
+                "--caption=#008B8B",
+                "--border",
+                "none",
+                "--font",
+                "Consolas:12:Bold Italic",
+            ],
+            &[],
+            None,
+        ));
+        assert_eq!(s.caption, FrameColor::Rgb(Rgb(0x008b8b)));
+        assert_eq!(s.border, FrameColor::None);
+        assert!(s.font.bold && s.font.italic && s.font.size_pt == 12.0);
+        assert_eq!(Rgb(0x112233).colorref(), 0x332211);
+        assert!(run("fast", &["--caption", "none"], &[], None).is_err());
+    }
+
+    #[test]
+    fn help_and_errors() {
+        assert_eq!(
+            run("fast", &["x", "--help"], &[], None).unwrap(),
+            Action::Help
+        );
+        assert!(run("fast", &["--bogus"], &[], None).is_err());
+        let s = settings(run("fast", &["--", "--weird-name.txt"], &[], None));
+        assert_eq!(s.files, vec![PathBuf::from("--weird-name.txt")]);
+    }
+
+    #[test]
+    fn bad_environment_is_a_warning() {
+        let s = settings(run("fast", &[], &[("FAST_ZOOM", "huge")], None));
+        assert_eq!(s.zoom, 100);
+        assert_eq!(s.warnings.len(), 1);
+    }
+}
