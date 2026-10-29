@@ -1,0 +1,17 @@
+fast — licensing
+Copyright (C) 2026 Yury Slinkin
+
+Every source file names its license in an SPDX-License-Identifier line.
+The full text of each license is in the LICENSES folder, in a file named
+after its SPDX identifier.
+
+fast Community, the editor and its core crates, is free software under the
+GNU Affero General Public License v3.0 or later (SPDX: AGPL-3.0-or-later):
+you can redistribute it and modify it under the terms of that license.
+
+Contributions are accepted under the Contributor License Agreement in CLA.md.
+See CONTRIBUTING.md.
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE. See the license texts for details.
