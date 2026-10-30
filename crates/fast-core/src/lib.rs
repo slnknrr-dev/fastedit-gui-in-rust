@@ -6,6 +6,7 @@
 
 use std::path::PathBuf;
 
+pub mod icon;
 mod persist;
 pub use persist::{command_line, look_pairs, update_config};
 
