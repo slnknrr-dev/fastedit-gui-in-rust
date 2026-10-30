@@ -6,6 +6,8 @@
 
 use std::path::PathBuf;
 
+mod persist;
+pub use persist::{command_line, look_pairs, update_config};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
