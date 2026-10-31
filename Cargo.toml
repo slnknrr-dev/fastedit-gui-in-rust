@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 fast-core = { path = "crates/fast-core" }
+fast-text = { path = "crates/fast-text" }
 
 [profile.release]
 lto = true
