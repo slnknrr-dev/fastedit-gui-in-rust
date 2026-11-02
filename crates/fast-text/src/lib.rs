@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+pub mod buffer;
 pub mod codepage;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
