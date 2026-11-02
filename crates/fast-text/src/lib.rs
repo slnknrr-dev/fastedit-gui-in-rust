@@ -5,6 +5,7 @@ use std::path::Path;
 
 pub mod buffer;
 pub mod codepage;
+pub mod search;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Encoding {
