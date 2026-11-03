@@ -6,6 +6,7 @@ use std::path::Path;
 pub mod buffer;
 pub mod codepage;
 pub mod highlight;
+pub mod markdown;
 pub mod search;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
