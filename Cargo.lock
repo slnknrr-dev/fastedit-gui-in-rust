@@ -13,6 +13,10 @@ name = "fast-core"
 version = "0.1.0"
 
 [[package]]
+name = "fast-hex"
+version = "0.1.0"
+
+[[package]]
 name = "fast-text"
 version = "0.1.0"
 dependencies = [

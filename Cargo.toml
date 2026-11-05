@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 fast-core = { path = "crates/fast-core" }
+fast-hex = { path = "crates/fast-hex" }
 fast-text = { path = "crates/fast-text" }
 fast-tree = { path = "crates/fast-tree" }
 
