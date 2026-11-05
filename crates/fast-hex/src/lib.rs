@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Binary detection and the hex view.
 
+pub mod doc;
+pub use doc::{HexDoc, parse_hex, to_hex};
 
 /// How much of a file the detector reads.
 pub const SNIFF_LEN: usize = 64 * 1024;
