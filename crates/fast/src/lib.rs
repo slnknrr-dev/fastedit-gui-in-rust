@@ -7,6 +7,8 @@
 // A Win32 constant missing from scope turns a match arm into a catch-all binding.
 #![deny(unreachable_patterns)]
 
+mod editor;
+mod print;
 mod status;
 mod theme;
 
