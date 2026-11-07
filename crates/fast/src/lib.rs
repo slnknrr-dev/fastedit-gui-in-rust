@@ -8,6 +8,7 @@
 #![deny(unreachable_patterns)]
 
 mod editor;
+mod preview;
 mod print;
 mod status;
 mod theme;
