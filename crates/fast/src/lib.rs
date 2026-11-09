@@ -8,6 +8,7 @@
 #![deny(unreachable_patterns)]
 
 mod editor;
+mod hexview;
 mod preview;
 mod print;
 mod status;
