@@ -8,6 +8,7 @@ rust-version.workspace = true
 authors.workspace = true
 repository.workspace = true
 publish.workspace = true
+build = "build.rs"
 
 [lib]
 name = "fast"
@@ -15,6 +16,9 @@ path = "src/lib.rs"
 
 # fast Community. Other editions are binaries that call `fast::main`
 # with their extensions.
+[[bin]]
+name = "fast"
+path = "src/main.rs"
 
 [dependencies]
 fast-core.workspace = true
