@@ -98,6 +98,11 @@ pub trait View {
     fn save(&mut self, _path: &Path) -> Option<Result<Vec<u8>, String>> {
         None
     }
+    /// Formats for Save As: (name, extension), the current one first.
+    /// Empty: the usual text Save As.
+    fn file_types(&self) -> Vec<(&'static str, &'static str)> {
+        Vec::new()
+    }
     /// The bytes from [`View::save`] are on disk.
     fn saved(&mut self) {}
     /// The view is leaving. `Err`: it stays, the text says why.
@@ -134,7 +139,10 @@ pub struct Feature {
     pub open: fn(&Doc) -> Result<Option<Opened>, String>,
     /// Open by itself after this file is opened (KeePass in notes).
     pub auto: fn(&Doc) -> bool,
-    /// Status bar hint for a file the feature could open.
+    /// Can open this document: the view stays when the next file opened
+    /// suits it (one image after another).
+    pub accepts: fn(&Doc) -> bool,
+    /// The offer bar's text for a file the feature could open.
     pub hint: fn(&Doc) -> Option<String>,
 }
 

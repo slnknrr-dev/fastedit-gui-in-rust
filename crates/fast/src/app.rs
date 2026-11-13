@@ -100,6 +100,8 @@ struct App {
     hexview: HWND,
     /// A feature's window over the editor (image editor, notes, …).
     view: Option<(Mode, Box<dyn ext::View>)>,
+    /// The feature the offer bar suggests for this document.
+    offer: Option<Mode>,
     bin_dirty: bool,
     dirty_before_hex: bool,
     note: String,
@@ -138,6 +140,9 @@ thread_local! {
     // The feature window over the editor, and whether Tab moves between its controls.
     static VIEW_WIN: Cell<usize> = const { Cell::new(0) };
     static VIEW_DIALOG: Cell<bool> = const { Cell::new(false) };
+    // The offer bar above the document.
+    static INFO: Cell<usize> = const { Cell::new(0) };
+    static INFO_ON: Cell<bool> = const { Cell::new(false) };
     static TREE_W: Cell<f32> = const { Cell::new(240.0) };
     static TREE_SPLIT_X: Cell<i32> = const { Cell::new(-1) };
     static DRAG_TREE: Cell<bool> = const { Cell::new(false) };
@@ -404,7 +409,7 @@ fn build_menu() -> (HMENU, HMENU, HMENU) {
     item(f, id::NEW, "&New\tCtrl+N", true);
     item(f, id::NEW_WINDOW, "New &Window\tCtrl+Shift+N", true);
     item(f, id::OPEN, "&Open...\tCtrl+O", true);
-    item(f, id::OPEN_FOLDER, "Open &Folder...\tCtrl+Shift+O", false);
+    item(f, id::OPEN_FOLDER, "Open &Folder...\tCtrl+Shift+O", true);
     item(f, id::SAVE, "&Save\tCtrl+S", true);
     item(f, id::SAVE_AS, "Save &As...\tCtrl+Shift+S", true);
     sep(f);
@@ -449,13 +454,13 @@ fn build_menu() -> (HMENU, HMENU, HMENU) {
     item(z, id::ZOOM_OUT, "Zoom &Out\tCtrl+Minus", true);
     item(z, id::ZOOM_RESET, "&Restore Default Zoom\tCtrl+0", true);
     item(v, id::STATUS_BAR, "&Status Bar", true);
-    item(v, id::TREE, "File &Tree\tCtrl+B", false);
+    item(v, id::TREE, "File &Tree\tCtrl+B", true);
     item(v, id::LINE_NUMBERS, "&Line Numbers", true);
-    item(v, id::SPLIT, "S&plit View\tCtrl+\\", false);
+    item(v, id::SPLIT, "S&plit View\tCtrl+\\", true);
     sep(v);
     item(v, id::MODE_TEXT, "Te&xt", true);
     item(v, id::MODE_HEX, "&Hex Editor\tCtrl+Shift+H", true);
-    item(v, id::MODE_MD, "&Markdown Preview\tCtrl+Shift+M", false);
+    item(v, id::MODE_MD, "&Markdown Preview\tCtrl+Shift+M", true);
     let has = |m: Mode| ext::feature(m).is_some();
     pro_item(
         v,
@@ -699,6 +704,7 @@ impl App {
         theme::remember(&self.s, self.dark);
         theme::set_app_dark(self.hwnd, self.dark);
         crate::status::set_colors(self.status, self.dark);
+        crate::infobar::set_colors(self.dark);
         let look = look_of(&self.s, self.dark);
         for v in self
             .views()
@@ -1008,6 +1014,7 @@ impl App {
 
     fn new_doc(&mut self) {
         self.drop_view();
+        self.set_offer(None, "");
         self.hex = false;
         HEX_ON.set(false);
         EDIT.set(self.edit.0 as usize);
@@ -1038,11 +1045,20 @@ impl App {
             self.bytes = bytes;
             self.set_hex(true);
             let doc = self.doc(false);
-            let hint = ext::get().features.iter().find_map(|f| (f.hint)(&doc));
-            if let Some(h) = hint {
-                self.note = h;
-            } else if kind.is_image() && ext::feature(Mode::Paint).is_none() {
-                self.note = format!("{} · the image editor is in fast Pro", kind.describe());
+            let hint = ext::get()
+                .features
+                .iter()
+                .find_map(|f| (f.hint)(&doc).map(|t| (f.mode, t)));
+            match hint {
+                Some((m, text)) => self.set_offer(Some(m), &text),
+                None if kind.is_image() && ext::feature(Mode::Paint).is_none() => self.set_offer(
+                    Some(Mode::Paint),
+                    &format!(
+                        "{}. fast Pro opens it in the image editor.",
+                        kind.describe()
+                    ),
+                ),
+                None => {}
             }
         } else {
             let d = fast_text::decode_with(&bytes, dialogs::legacy_encoding());
@@ -1195,6 +1211,20 @@ fn layout(hwnd: HWND) {
         }
         X0.set(x0);
         let w = (rc.right - x0).max(0);
+        // The offer bar over the document, the document below it.
+        let info = INFO.get();
+        let y0 = if INFO_ON.get() && info != 0 {
+            let bh = crate::infobar::height(hwnd).min(ht);
+            let _ = MoveWindow(h(info), x0, 0, w, bh, true);
+            let _ = ShowWindow(h(info), SW_SHOW);
+            bh
+        } else {
+            if info != 0 {
+                let _ = ShowWindow(h(info), SW_HIDE);
+            }
+            0
+        };
+        let ht = ht - y0;
         let second = SECOND.get();
         SPLIT_X.set(-1);
         let hexw = HEX_WIN.get();
@@ -1209,25 +1239,25 @@ fn layout(hwnd: HWND) {
                 }
             }
             let _ = ShowWindow(h(vieww), SW_SHOW);
-            let _ = MoveWindow(h(vieww), x0, 0, w, ht, true);
+            let _ = MoveWindow(h(vieww), x0, y0, w, ht, true);
         } else if HEX_ON.get() && hexw != 0 {
             let _ = ShowWindow(h(edit), SW_HIDE);
-            let _ = MoveWindow(h(hexw), x0, 0, w, ht, true);
+            let _ = MoveWindow(h(hexw), x0, y0, w, ht, true);
         } else if second == 0 {
             let _ = ShowWindow(h(edit), SW_SHOW);
-            let _ = MoveWindow(h(edit), x0, 0, w, ht, true);
+            let _ = MoveWindow(h(edit), x0, y0, w, ht, true);
         } else if !SHOW_MAIN.get() {
             let _ = ShowWindow(h(edit), SW_HIDE);
-            let _ = MoveWindow(h(second), x0, 0, w, ht, true);
+            let _ = MoveWindow(h(second), x0, y0, w, ht, true);
         } else {
             let _ = ShowWindow(h(edit), SW_SHOW);
             let left = (((w - gap) as f32) * RATIO.get()) as i32;
             SPLIT_X.set(x0 + left);
-            let _ = MoveWindow(h(edit), x0, 0, left, ht, true);
+            let _ = MoveWindow(h(edit), x0, y0, left, ht, true);
             let _ = MoveWindow(
                 h(second),
                 x0 + left + gap,
-                0,
+                y0,
                 (w - left - gap).max(0),
                 ht,
                 true,
@@ -1266,6 +1296,43 @@ fn save(hwnd: HWND, ask: bool) -> bool {
     }) else {
         return false;
     };
+    // A view that saves its own formats (notes, images) names them.
+    let types = with(|a| a.view.as_ref().map(|(_, v)| v.file_types())).flatten();
+    if let Some(types) = types.filter(|t| !t.is_empty()) {
+        let path = match (&current, ask) {
+            (Some(p), false) => p.clone(),
+            _ => {
+                let dir = current
+                    .as_deref()
+                    .and_then(Path::parent)
+                    .map(Path::to_path_buf)
+                    .or_else(|| std::env::current_dir().ok())
+                    .unwrap_or_default();
+                let stem = current
+                    .as_deref()
+                    .and_then(Path::file_stem)
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "Untitled".into());
+                let filter: String = types
+                    .iter()
+                    .map(|(name, ext)| format!("{name} (*.{ext})\0*.{ext}\0"))
+                    .collect();
+                let suggested = dir.join(format!("{stem}.{}", types[0].1));
+                match dialogs::save_file(hwnd, &suggested, &filter, types[0].1) {
+                    Some(p) => p,
+                    None => return false,
+                }
+            }
+        };
+        return match with(|a| a.write(&path)) {
+            Some(Ok(())) => true,
+            Some(Err(e)) => {
+                dialogs::error(Some(hwnd), &e);
+                false
+            }
+            None => false,
+        };
+    }
     let (path, enc, eol) = match (&current, ask) {
         (Some(p), false) => (p.clone(), enc, eol),
         _ => match dialogs::save_as(hwnd, current.as_deref(), enc, eol) {
@@ -1310,10 +1377,22 @@ Save anyway?",
 }
 
 fn open_path(hwnd: HWND, path: &Path) {
+    // A view stays when the next file suits it (one image after another).
+    let previous = with(|a| a.view.as_ref().map(|v| v.0)).flatten();
     match with(|a| a.open(path)) {
         Some(Err(e)) => dialogs::error(Some(hwnd), &e),
-        // Some files open in a feature by themselves (KeePass in notes).
-        Some(Ok(())) => auto_open(hwnd),
+        Some(Ok(())) => {
+            let keep = previous
+                .and_then(ext::feature)
+                .filter(|f| with(|a| a.doc(false)).is_some_and(|d| (f.accepts)(&d)));
+            match keep {
+                Some(f) => {
+                    feature_open(hwnd, f, false);
+                }
+                // Some files open in a feature by themselves (KeePass in notes).
+                None => auto_open(hwnd),
+            }
+        }
         None => {}
     }
 }
@@ -1371,6 +1450,14 @@ fn on_command(hwnd: HWND, cmd: u16) {
                 Some(f) => export(hwnd, f, cmd == id::EXPORT_HTML),
                 None => dialogs::pro_gate(hwnd, "Single-file export"),
             },
+            crate::infobar::CMD_ACCEPT => {
+                if let Some(m) = with(|a| a.offer).flatten() {
+                    feature_toggle(hwnd, m);
+                }
+            }
+            crate::infobar::CMD_DISMISS => {
+                with(|a| a.set_offer(None, ""));
+            }
             id::PAGE_SETUP => crate::print::page_setup(hwnd),
             id::PRINT => {
                 let job = with(|a| {
@@ -1787,7 +1874,9 @@ pub fn run(mut s: Settings, default_config: Option<PathBuf>) -> i32 {
         let mut note = String::new();
         let start_hex = s.mode == Mode::Hex;
         // fnote without the notes formats (Community, or not built yet): Markdown with preview.
-        let notes_as_md = s.mode == Mode::Notes && !explicit && ext::feature(Mode::Notes).is_none();
+        // fnote: Markdown notes with preview; KeePass and CherryTree files open
+        // in the notes feature by themselves where there is one.
+        let notes_as_md = s.mode == Mode::Notes && !explicit;
         if notes_as_md {
             s.split = true;
         }
@@ -1827,6 +1916,7 @@ pub fn run(mut s: Settings, default_config: Option<PathBuf>) -> i32 {
 
         let edit = create_edit(hwnd);
         let status = crate::status::create(hwnd);
+        INFO.set(crate::infobar::create(hwnd).0 as usize);
         if s.status_bar {
             let _ = ShowWindow(status, SW_SHOW);
         }
@@ -1868,6 +1958,7 @@ pub fn run(mut s: Settings, default_config: Option<PathBuf>) -> i32 {
                 hex: false,
                 hexview: HWND::default(),
                 view: None,
+                offer: None,
                 bin_dirty: false,
                 dirty_before_hex: false,
                 note,
@@ -2022,6 +2113,7 @@ impl App {
         self.view = Some((mode, v));
         EDIT.set(hw.0 as usize);
         self.note.clear();
+        self.set_offer(None, "");
         self.sync_menus();
         layout(self.hwnd);
         self.update_status();
@@ -2245,5 +2337,24 @@ fn export(hwnd: HWND, f: ext::Export, html: bool) {
         Ok(Some(m)) => flash(&m),
         Ok(None) => {}
         Err(e) => dialogs::error(Some(hwnd), &e),
+    }
+}
+
+impl App {
+    /// Show or hide the offer bar.
+    fn set_offer(&mut self, mode: Option<Mode>, text: &str) {
+        self.offer = mode;
+        let on = mode.is_some();
+        if on {
+            let button = match mode.and_then(ext::feature) {
+                Some(_) => "Open",
+                None => "About fast Pro",
+            };
+            crate::infobar::set(text, button);
+        }
+        if INFO_ON.get() != on {
+            INFO_ON.set(on);
+            layout(self.hwnd);
+        }
     }
 }
