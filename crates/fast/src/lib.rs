@@ -14,6 +14,7 @@ pub mod ext;
 mod find;
 mod forms;
 mod hexview;
+mod infobar;
 mod preview;
 mod print;
 mod status;
