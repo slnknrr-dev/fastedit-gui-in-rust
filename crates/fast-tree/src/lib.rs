@@ -4,6 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use fast_core::path::verbatim;
+
 // ---------- date filter ----------
 
 /// "Modified between `from` and `to`", both ends included. Open ends match all.
@@ -52,14 +54,15 @@ pub struct Entry {
 
 /// Directories first, then files; names compared without case. `.git` is left out.
 pub fn list_dir(dir: &Path) -> std::io::Result<Vec<Entry>> {
-    let mut out: Vec<Entry> = std::fs::read_dir(dir)?
+    let mut out: Vec<Entry> = std::fs::read_dir(verbatim(dir))?
         .filter_map(|e| e.ok())
         .filter(|e| e.file_name() != ".git")
         .map(|e| {
             let meta = e.metadata().ok();
             Entry {
                 name: e.file_name().to_string_lossy().into_owned(),
-                path: e.path(),
+                // The path as shown: the listed folder plus the name.
+                path: dir.join(e.file_name()),
                 is_dir: meta.as_ref().is_some_and(|m| m.is_dir()),
                 modified: meta.and_then(|m| m.modified().ok()),
             }
@@ -129,7 +132,7 @@ impl Status {
 pub fn find_root(start: &Path) -> Option<PathBuf> {
     start
         .ancestors()
-        .find(|p| p.join(".git").exists())
+        .find(|p| verbatim(&p.join(".git")).exists())
         .map(Path::to_path_buf)
 }
 
@@ -238,14 +241,14 @@ impl Git {
 /// The checked-out branch from .git/HEAD, or the short commit when detached.
 pub fn read_branch(root: &Path) -> Option<String> {
     let git = root.join(".git");
-    let head_file = if git.is_file() {
+    let head_file = if verbatim(&git).is_file() {
         // a worktree: "gitdir: <path>"
-        let s = std::fs::read_to_string(&git).ok()?;
+        let s = std::fs::read_to_string(verbatim(&git)).ok()?;
         PathBuf::from(s.trim().strip_prefix("gitdir:")?.trim()).join("HEAD")
     } else {
         git.join("HEAD")
     };
-    let head = std::fs::read_to_string(head_file).ok()?;
+    let head = std::fs::read_to_string(verbatim(&head_file)).ok()?;
     let head = head.trim();
     Some(match head.strip_prefix("ref: refs/heads/") {
         Some(b) => b.to_string(),

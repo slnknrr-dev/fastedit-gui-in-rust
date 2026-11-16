@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 
 pub mod icon;
+pub mod path;
 mod persist;
 pub use persist::{command_line, look_pairs, update_config};
 
@@ -239,7 +240,35 @@ pub struct Settings {
     pub config: Option<PathBuf>,
     /// Problems in the config file or environment; they never stop the start.
     pub warnings: Vec<String>,
+    /// Features switched off with --disable-NAME (names from [`FEATURES`]).
+    pub disabled: Vec<String>,
 }
+
+/// Settings that --enable-NAME and --disable-NAME turn on and off.
+pub const VIEW_SWITCHES: &[&str] = &[
+    "highlight",
+    "line-numbers",
+    "tree",
+    "split",
+    "wrap",
+    "status-bar",
+    "readonly",
+    "menubar-on-alt",
+];
+
+/// Features that --disable-NAME switches off entirely: no menu item, no
+/// mode, nothing done at start.
+pub const FEATURES: &[(&str, &str)] = &[
+    ("markdown", "Markdown preview"),
+    ("hex", "hex editor"),
+    ("git", "git status in the file tree"),
+    ("export", "single-file export [Pro]"),
+    ("calc", "calc preview [Pro]"),
+    ("notes", "notes [Pro]"),
+    ("paint", "image editor [Pro]"),
+    ("time-travel", "git time travel [Pro]"),
+    ("rates", "exchange rate downloads of the calc preview [Pro]"),
+];
 
 impl Settings {
     pub fn for_profile(profile: Profile) -> Settings {
@@ -268,6 +297,7 @@ impl Settings {
             files: Vec::new(),
             config: None,
             warnings: Vec::new(),
+            disabled: Vec::new(),
         };
         match profile {
             Profile::Fast => {}
@@ -290,6 +320,33 @@ impl Settings {
         s
     }
 
+    /// --enable-NAME / --disable-NAME: a view setting or a feature.
+    pub fn switch(&mut self, name: &str, on: bool) -> Result<(), String> {
+        if VIEW_SWITCHES.contains(&name) {
+            return self.set(name, if on { "true" } else { "false" });
+        }
+        if FEATURES.iter().any(|(n, _)| *n == name) {
+            self.disabled.retain(|d| d != name);
+            if !on {
+                self.disabled.push(name.to_string());
+            }
+            return Ok(());
+        }
+        let names: Vec<&str> = VIEW_SWITCHES
+            .iter()
+            .copied()
+            .chain(FEATURES.iter().map(|(n, _)| *n))
+            .collect();
+        Err(format!(
+            "unknown switch {name:?}; one of: {}",
+            names.join(", ")
+        ))
+    }
+
+    pub fn enabled(&self, feature: &str) -> bool {
+        !self.disabled.iter().any(|d| d == feature)
+    }
+
     /// Set one setting by its canonical key. Used by the config file,
     /// the environment and the options alike.
     pub fn set(&mut self, key: &str, value: &str) -> Result<(), String> {
@@ -297,6 +354,12 @@ impl Settings {
         let bad = || format!("invalid value for {key}: {v:?}");
         match key {
             "mode" => self.mode = Mode::parse(v).ok_or_else(bad)?,
+            // Comma-separated names, in order: the last one wins.
+            "enable" | "disable" => {
+                for n in v.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+                    self.switch(n, key == "enable")?;
+                }
+            }
             "highlight" => self.highlight = parse_bool(v).ok_or_else(bad)?,
             "line-numbers" => self.line_numbers = parse_bool(v).ok_or_else(bad)?,
             "tree" => self.tree = parse_bool(v).ok_or_else(bad)?,
@@ -378,6 +441,8 @@ pub const ENV_KEYS: &[(&str, &str)] = &[
     ("FAST_CAPTION_TEXT", "caption-text"),
     ("FAST_BORDER", "border"),
     ("FAST_CORNERS", "corners"),
+    ("FAST_ENABLE", "enable"),
+    ("FAST_DISABLE", "disable"),
 ];
 
 /// Resolve settings for one start.
@@ -476,6 +541,17 @@ pub fn resolve(
                 .ok_or_else(|| format!("{name} needs a value"))
         };
         let flag = |s: &mut Settings, k: &str, v: &str| s.set(k, v);
+        // In the order given: the last one wins.
+        if let Some(n) = name.strip_prefix("--enable-") {
+            s.switch(n, true)?;
+            i += 1;
+            continue;
+        }
+        if let Some(n) = name.strip_prefix("--disable-") {
+            s.switch(n, false)?;
+            i += 1;
+            continue;
+        }
         match name {
             "--" => only_files = true,
             "--no-config" => {}
@@ -490,8 +566,6 @@ pub fn resolve(
             "--paint" => flag(&mut s, "mode", "paint")?,
             "--time-travel" => flag(&mut s, "mode", "time-travel")?,
             "--mode" => s.set("mode", &value(&mut i)?)?,
-            "--enable-highlight" => flag(&mut s, "highlight", "true")?,
-            "--disable-highlight" => flag(&mut s, "highlight", "false")?,
             "--line-numbers" => flag(&mut s, "line-numbers", "true")?,
             "--no-line-numbers" => flag(&mut s, "line-numbers", "false")?,
             "--tree" => flag(&mut s, "tree", "true")?,
@@ -566,8 +640,14 @@ Modes
   --time-travel               Git history in the file tree      [Pro]
   --mode MODE                 One of the above, without dashes
 
+Switches (in order: the last one wins)
+  --enable-NAME | --disable-NAME
+    View:      highlight line-numbers tree split wrap status-bar readonly
+               menubar-on-alt
+    Features:  markdown hex git export calc notes paint time-travel rates
+               (a disabled feature has no menu item and does nothing at start)
+
 View
-  --enable-highlight | --disable-highlight
   --line-numbers | --no-line-numbers
   --tree         | --no-tree
   --pin DIR                   Pin DIR as the tree root
@@ -606,6 +686,7 @@ Environment
   FAST_ZOOM FAST_FONT
   FAST_THEME FAST_FG FAST_BG FAST_SELECTION FAST_CAPTION FAST_CAPTION_TEXT
   FAST_BORDER FAST_CORNERS           Same values as the options above
+  FAST_ENABLE=NAME,…  FAST_DISABLE=NAME,…
 
 Precedence: options > environment > config (slow) > profile > defaults
 "
@@ -642,6 +723,36 @@ mod tests {
             Action::Run(s) => *s,
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn switches_last_one_wins() {
+        let s = settings(run(
+            "fast",
+            &[
+                "--disable-tree",
+                "--enable-tree",
+                "--disable-git",
+                "--enable-git",
+                "--disable-git",
+                "--disable-highlight",
+            ],
+            &[("FAST_DISABLE", "hex,markdown")],
+            None,
+        ));
+        assert!(s.tree);
+        assert!(!s.highlight);
+        assert!(!s.enabled("git"));
+        assert!(!s.enabled("hex") && !s.enabled("markdown"));
+        assert!(s.enabled("calc"));
+        let s = settings(run(
+            "fast",
+            &["--enable-hex"],
+            &[("FAST_DISABLE", "hex")],
+            None,
+        ));
+        assert!(s.enabled("hex"));
+        assert!(run("fast", &["--disable-nothing"], &[], None).is_err());
     }
 
     #[test]
