@@ -16,6 +16,8 @@ pub struct HexDoc {
     undo: Vec<Op>,
     redo: Vec<Op>,
     pub modified: bool,
+    /// Counts changes, so views know when to look again.
+    revision: u64,
 }
 
 impl HexDoc {
@@ -24,6 +26,10 @@ impl HexDoc {
             bytes,
             ..Default::default()
         }
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn bytes(&self) -> &[u8] {
@@ -45,6 +51,7 @@ impl HexDoc {
             return;
         }
         let removed: Vec<u8> = self.bytes.splice(a..b, ins.iter().copied()).collect();
+        self.revision += 1;
         self.redo.clear();
         self.modified = true;
         if typing {
@@ -88,6 +95,7 @@ impl HexDoc {
     /// Returns the byte range to select after the step.
     pub fn undo(&mut self) -> Option<(usize, usize)> {
         let op = self.undo.pop()?;
+        self.revision += 1;
         self.bytes
             .splice(op.at..op.at + op.inserted.len(), op.removed.iter().copied());
         self.modified = true;
@@ -98,6 +106,7 @@ impl HexDoc {
 
     pub fn redo(&mut self) -> Option<(usize, usize)> {
         let op = self.redo.pop()?;
+        self.revision += 1;
         self.bytes
             .splice(op.at..op.at + op.removed.len(), op.inserted.iter().copied());
         self.modified = true;

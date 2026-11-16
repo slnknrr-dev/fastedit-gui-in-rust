@@ -3,6 +3,8 @@
 
 pub mod doc;
 pub use doc::{HexDoc, parse_hex, to_hex};
+pub mod zones;
+pub use zones::{Zone, ZoneKind, zone_at, zones};
 
 /// How much of a file the detector reads.
 pub const SNIFF_LEN: usize = 64 * 1024;
