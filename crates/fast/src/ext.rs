@@ -182,6 +182,11 @@ pub(crate) fn get() -> &'static Extensions {
     EXT.get().copied().unwrap_or(&COMMUNITY)
 }
 
+/// Installed features that are not switched off.
+pub(crate) fn features() -> impl Iterator<Item = &'static Feature> {
+    get().features.iter().filter(|f| enabled(mode_name(f.mode)))
+}
+
 /// An installed feature that is not switched off.
 pub(crate) fn feature(mode: Mode) -> Option<&'static Feature> {
     if !enabled(mode_name(mode)) {

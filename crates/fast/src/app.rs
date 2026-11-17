@@ -1069,10 +1069,7 @@ impl App {
                 self.set_ro(true);
             }
             let doc = self.doc(false);
-            let hint = ext::get()
-                .features
-                .iter()
-                .find_map(|f| (f.hint)(&doc).map(|t| (f.mode, t)));
+            let hint = ext::features().find_map(|f| (f.hint)(&doc).map(|t| (f.mode, t)));
             match hint {
                 Some((m, text)) => self.set_offer(Some(m), &text),
                 None if kind.is_image()
@@ -2332,7 +2329,7 @@ fn auto_open(hwnd: HWND) {
     let Some(doc) = with(|a| a.doc(false)) else {
         return;
     };
-    if let Some(f) = ext::get().features.iter().find(|f| (f.auto)(&doc)) {
+    if let Some(f) = ext::features().find(|f| (f.auto)(&doc)) {
         feature_open(hwnd, f, false);
     }
 }
