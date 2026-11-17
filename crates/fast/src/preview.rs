@@ -529,6 +529,19 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 let (x, y) = xy(lp);
                 let s = 96.0 / p.dpi;
                 if let Some(url) = p.link_at(x as f32 * s, y as f32 * s) {
+                    // In-document links: footnotes.
+                    if let Some(anchor) = url.strip_prefix('#') {
+                        p.ensure_laid();
+                        if let Some(i) = p
+                            .blocks
+                            .iter()
+                            .position(|b| b.anchor.as_deref() == Some(anchor))
+                        {
+                            let top = p.tops.get(i).copied().unwrap_or(0.0) - PAD;
+                            p.scroll_to(top);
+                        }
+                        return LRESULT(0);
+                    }
                     let safe = ["http://", "https://", "mailto:"]
                         .iter()
                         .any(|pre| url.starts_with(pre));

@@ -182,8 +182,36 @@ pub(crate) fn get() -> &'static Extensions {
     EXT.get().copied().unwrap_or(&COMMUNITY)
 }
 
+/// An installed feature that is not switched off.
 pub(crate) fn feature(mode: Mode) -> Option<&'static Feature> {
+    if !enabled(mode_name(mode)) {
+        return None;
+    }
     get().features.iter().find(|f| f.mode == mode)
+}
+
+static DISABLED: OnceLock<Vec<String>> = OnceLock::new();
+
+pub(crate) fn set_disabled(names: Vec<String>) {
+    let _ = DISABLED.set(names);
+}
+
+/// Not switched off with --disable-NAME (names: `fast_core::FEATURES`).
+pub fn enabled(name: &str) -> bool {
+    DISABLED.get().is_none_or(|d| !d.iter().any(|x| x == name))
+}
+
+/// The switch name of a mode.
+pub fn mode_name(m: Mode) -> &'static str {
+    match m {
+        Mode::Text => "text",
+        Mode::Hex => "hex",
+        Mode::Markdown => "markdown",
+        Mode::Calc => "calc",
+        Mode::Notes => "notes",
+        Mode::Paint => "paint",
+        Mode::TimeTravel => "time-travel",
+    }
 }
 
 // ---------- what extensions may use from fast ----------

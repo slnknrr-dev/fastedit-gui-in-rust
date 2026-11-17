@@ -3,7 +3,7 @@
 //! Direct2D; only the visible rows are drawn, so file size does not matter.
 //! Answers the edit commands the app sends to views (WM_UNDO, WM_COPY, ...).
 
-use fast_hex::HexDoc;
+use fast_hex::{HexDoc, Zone, ZoneKind, zone_at, zones};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -31,6 +31,33 @@ struct Res {
     sel: ID2D1SolidColorBrush,
     line: ID2D1SolidColorBrush,
     caret: ID2D1SolidColorBrush,
+    /// Background tints of the zones, by [`zone_tint`] index.
+    zones: Vec<ID2D1SolidColorBrush>,
+}
+
+const ZONE_KINDS: [ZoneKind; 8] = [
+    ZoneKind::Header,
+    ZoneKind::Table,
+    ZoneKind::Code,
+    ZoneKind::Data,
+    ZoneKind::Strings,
+    ZoneKind::Resource,
+    ZoneKind::Meta,
+    ZoneKind::Other,
+];
+
+fn zone_tint(k: ZoneKind) -> (usize, u32) {
+    let c = match k {
+        ZoneKind::Header => 0x3b82f6,
+        ZoneKind::Table => 0xa855f7,
+        ZoneKind::Code => 0xef4444,
+        ZoneKind::Data => 0x22c55e,
+        ZoneKind::Strings => 0xeab308,
+        ZoneKind::Resource => 0x14b8a6,
+        ZoneKind::Meta => 0x9ca3af,
+        ZoneKind::Other => 0xf97316,
+    };
+    (ZONE_KINDS.iter().position(|x| *x == k).unwrap_or(0), c)
 }
 
 struct Hx {
@@ -56,6 +83,10 @@ struct Hx {
     look: Look,
     focused: bool,
     dragging: bool,
+    /// Zones of the file (exe, dll, ELF, PNG, ZIP) and the document
+    /// revision they were computed for.
+    zones: Vec<Zone>,
+    zones_rev: Option<u64>,
 }
 
 fn mix(a: u32, b: u32, t: f32) -> u32 {
@@ -400,6 +431,10 @@ impl Hx {
             sel: brush(l.selection)?,
             line: brush(l.current_line)?,
             caret: brush(mix(l.bg, l.fg, 0.85))?,
+            zones: ZONE_KINDS
+                .iter()
+                .map(|k| brush(mix(l.bg, zone_tint(*k).1, if l.dark { 0.24 } else { 0.16 })))
+                .collect::<Option<Vec<_>>>()?,
             rt,
         });
         Some(())
@@ -434,6 +469,10 @@ impl Hx {
     fn paint(&mut self) {
         if self.format.is_none() || self.make_res().is_none() {
             return;
+        }
+        if self.zones_rev != Some(self.doc.revision()) {
+            self.zones = zones(self.doc.bytes());
+            self.zones_rev = Some(self.doc.revision());
         }
         let res = self.res.take().unwrap();
         let rt = &res.rt;
@@ -471,6 +510,21 @@ impl Hx {
                     let selected = off >= sa && off < sb;
                     let x = self.x_byte(i);
                     let xa = self.x_ascii() + i as f32 * self.cw;
+                    if let Some(z) = zone_at(&self.zones, off) {
+                        let b = &res.zones[zone_tint(z.kind).0];
+                        // Contiguous across the gaps between bytes.
+                        let gap = if i == 7 { 2.0 } else { 1.0 } * self.cw;
+                        rt.FillRectangle(
+                            &rect(
+                                x - 0.5 * self.cw,
+                                y,
+                                x + 2.0 * self.cw + gap - 0.5 * self.cw,
+                                y + self.lh,
+                            ),
+                            b,
+                        );
+                        rt.FillRectangle(&rect(xa, y, xa + self.cw, y + self.lh), b);
+                    }
                     if selected {
                         rt.FillRectangle(
                             &rect(x - 1.0, y, x + 2.0 * self.cw + 1.0, y + self.lh),
@@ -803,6 +857,8 @@ pub fn create(parent: HWND, look: Look) -> HWND {
             res: None,
             look,
             focused: false,
+            zones: Vec::new(),
+            zones_rev: None,
             dragging: false,
         });
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(hx) as isize);
@@ -867,6 +923,8 @@ pub fn set_font(hwnd: HWND, size_pt: f32, zoom: u16) {
 
 pub struct Info {
     pub caret: usize,
+    /// The file zone at the caret ("Section .text").
+    pub zone: Option<String>,
     pub selected: usize,
     pub len: usize,
     pub insert: bool,
@@ -877,6 +935,7 @@ pub fn info(hwnd: HWND) -> Option<Info> {
         let (a, b) = h.sel();
         Info {
             caret: h.caret,
+            zone: zone_at(&h.zones, h.caret).map(|z| z.label.clone()),
             selected: b - a,
             len: h.doc.len(),
             insert: h.insert,

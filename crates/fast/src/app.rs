@@ -370,14 +370,15 @@ fn popup(parent: HMENU, text: &str) -> HMENU {
     }
 }
 
-/// An item of an extension: without it, "(Pro)" and the Pro dialog.
-fn pro_item(menu: HMENU, id: u16, text: &str, key: &str, available: bool) {
-    let label = if available {
+/// An item of an extension: without it, "(Pro)" and the Pro dialog;
+/// switched off (--disable-NAME): grayed.
+fn pro_item(menu: HMENU, id: u16, text: &str, key: &str, available: bool, on: bool) {
+    let label = if available || !on {
         format!("{text}\t{key}")
     } else {
         format!("{text} (Pro)\t{key}")
     };
-    item(menu, id, &label, true);
+    item(menu, id, &label, on);
 }
 
 fn mode_cmd(m: Mode) -> u16 {
@@ -415,8 +416,23 @@ fn build_menu() -> (HMENU, HMENU, HMENU) {
     sep(f);
     let ex = popup(f, "&Export");
     let export = ext::get().export.is_some();
-    pro_item(ex, id::EXPORT_MD, "Single-file &Markdown...", "", export);
-    pro_item(ex, id::EXPORT_HTML, "Single-file &HTML...", "", export);
+    let export_on = ext::enabled("export");
+    pro_item(
+        ex,
+        id::EXPORT_MD,
+        "Single-file &Markdown...",
+        "",
+        export,
+        export_on,
+    );
+    pro_item(
+        ex,
+        id::EXPORT_HTML,
+        "Single-file &HTML...",
+        "",
+        export,
+        export_on,
+    );
     sep(f);
     item(f, id::PAGE_SETUP, "Page Set&up...", true);
     item(f, id::PRINT, "&Print...\tCtrl+P", true);
@@ -459,37 +475,33 @@ fn build_menu() -> (HMENU, HMENU, HMENU) {
     item(v, id::SPLIT, "S&plit View\tCtrl+\\", true);
     sep(v);
     item(v, id::MODE_TEXT, "Te&xt", true);
-    item(v, id::MODE_HEX, "&Hex Editor\tCtrl+Shift+H", true);
-    item(v, id::MODE_MD, "&Markdown Preview\tCtrl+Shift+M", true);
+    item(
+        v,
+        id::MODE_HEX,
+        "&Hex Editor\tCtrl+Shift+H",
+        ext::enabled("hex"),
+    );
+    item(
+        v,
+        id::MODE_MD,
+        "&Markdown Preview\tCtrl+Shift+M",
+        ext::enabled("markdown"),
+    );
     let has = |m: Mode| ext::feature(m).is_some();
-    pro_item(
-        v,
-        id::MODE_CALC,
-        "&Calc Preview",
-        "Ctrl+Shift+K",
-        has(Mode::Calc),
-    );
-    pro_item(
-        v,
-        id::MODE_NOTES,
-        "&Notes",
-        "Ctrl+Shift+J",
-        has(Mode::Notes),
-    );
-    pro_item(
-        v,
-        id::MODE_PAINT,
-        "&Image Editor",
-        "Ctrl+Shift+I",
-        has(Mode::Paint),
-    );
-    pro_item(
-        v,
-        id::MODE_TIME,
-        "&Git Time Travel",
-        "Ctrl+Shift+G",
-        has(Mode::TimeTravel),
-    );
+    let on = |m: Mode| ext::enabled(ext::mode_name(m));
+    for (cmd, text, key, m) in [
+        (id::MODE_CALC, "&Calc Preview", "Ctrl+Shift+K", Mode::Calc),
+        (id::MODE_NOTES, "&Notes", "Ctrl+Shift+J", Mode::Notes),
+        (id::MODE_PAINT, "&Image Editor", "Ctrl+Shift+I", Mode::Paint),
+        (
+            id::MODE_TIME,
+            "&Git Time Travel",
+            "Ctrl+Shift+G",
+            Mode::TimeTravel,
+        ),
+    ] {
+        pro_item(v, cmd, text, key, has(m), on(m));
+    }
     sep(v);
     let t = popup(v, "T&heme");
     item(t, id::THEME_SYSTEM, "&System", true);
@@ -771,7 +783,7 @@ impl App {
     /// Create or remove the second pane to match split and preview.
     fn tree_root(&self) -> Option<PathBuf> {
         if let Some(p) = &self.s.pin {
-            return Some(std::path::absolute(p).unwrap_or_else(|_| p.clone()));
+            return Some(fast_core::path::absolute(p));
         }
         let base = self
             .path
@@ -912,7 +924,10 @@ impl App {
             let len = hexinfo.as_ref().map_or(0, |i| i.len);
             info = match self.binary {
                 Some(_) if !self.note.is_empty() => format!("{} · {mode}", self.note),
-                Some(k) => format!("{} · {len} bytes · {mode}", k.describe()),
+                Some(k) => match hexinfo.as_ref().and_then(|i| i.zone.as_deref()) {
+                    Some(z) => format!("{} · {z} · {mode}", k.describe()),
+                    None => format!("{} · {len} bytes · {mode}", k.describe()),
+                },
                 None => format!("Hex · {len} bytes · {mode}"),
             };
         } else if self.s.highlight && self.language != Language::Plain && info.is_empty() {
@@ -962,7 +977,7 @@ impl App {
     }
 
     fn set_hex(&mut self, on: bool) {
-        if on == self.hex {
+        if on == self.hex || (on && !ext::enabled("hex")) {
             return;
         }
         if on {
@@ -1033,17 +1048,26 @@ impl App {
     }
 
     fn open(&mut self, path: &Path) -> Result<(), String> {
-        let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        // Reserved names (nul, con) and long paths work through \\?\ paths.
+        let abs = fast_core::path::display(&fast_core::path::absolute(path));
         let path = abs.as_path();
-        let bytes =
-            std::fs::read(path).map_err(|e| format!("Cannot open {}:\n{e}", path.display()))?;
+        let bytes = std::fs::read(fast_core::path::verbatim(path))
+            .map_err(|e| format!("Cannot open {}:\n{e}", path.display()))?;
         self.new_doc();
         self.path = Some(path.to_path_buf());
         self.language = Language::from_path(path);
         if let Some(kind) = fast_hex::detect(&bytes) {
             self.binary = Some(kind);
             self.bytes = bytes;
-            self.set_hex(true);
+            if ext::enabled("hex") {
+                self.set_hex(true);
+            } else {
+                // Without the hex editor: the bytes as text, read-only. NUL would
+                // end a Win32 string, so it shows as a dot.
+                let text = fast_text::decode(&self.bytes).text.replace('\0', "·");
+                set_text(self.edit, &text);
+                self.set_ro(true);
+            }
             let doc = self.doc(false);
             let hint = ext::get()
                 .features
@@ -1051,13 +1075,18 @@ impl App {
                 .find_map(|f| (f.hint)(&doc).map(|t| (f.mode, t)));
             match hint {
                 Some((m, text)) => self.set_offer(Some(m), &text),
-                None if kind.is_image() && ext::feature(Mode::Paint).is_none() => self.set_offer(
-                    Some(Mode::Paint),
-                    &format!(
-                        "{}. fast Pro opens it in the image editor.",
-                        kind.describe()
-                    ),
-                ),
+                None if kind.is_image()
+                    && ext::feature(Mode::Paint).is_none()
+                    && ext::enabled("paint") =>
+                {
+                    self.set_offer(
+                        Some(Mode::Paint),
+                        &format!(
+                            "{}. fast Pro opens it in the image editor.",
+                            kind.describe()
+                        ),
+                    )
+                }
                 None => {}
             }
         } else {
@@ -1095,7 +1124,8 @@ impl App {
         } else {
             fast_text::encode(&get_text(self.edit), self.encoding, self.line_ending)
         };
-        std::fs::write(path, bytes).map_err(|e| format!("Cannot save {}:\n{e}", path.display()))?;
+        std::fs::write(fast_core::path::verbatim(path), bytes)
+            .map_err(|e| format!("Cannot save {}:\n{e}", path.display()))?;
         if let Some(written) = from_view {
             if let Some((_, v)) = &mut self.view {
                 v.saved();
@@ -1446,6 +1476,8 @@ fn on_command(hwnd: HWND, cmd: u16) {
             id::SAVE_AS => {
                 save(hwnd, true);
             }
+            id::EXPORT_MD | id::EXPORT_HTML if !ext::enabled("export") => {}
+            id::MODE_MD if !ext::enabled("markdown") => {}
             id::EXPORT_MD | id::EXPORT_HTML => match ext::get().export {
                 Some(f) => export(hwnd, f, cmd == id::EXPORT_HTML),
                 None => dialogs::pro_gate(hwnd, "Single-file export"),
@@ -1872,15 +1904,16 @@ pub fn run(mut s: Settings, default_config: Option<PathBuf>) -> i32 {
         let explicit = s.mode != Settings::for_profile(s.profile).mode;
         let mut gate = None;
         let mut note = String::new();
-        let start_hex = s.mode == Mode::Hex;
+        ext::set_disabled(s.disabled.clone());
+        let start_hex = s.mode == Mode::Hex && s.enabled("hex");
         // fnote without the notes formats (Community, or not built yet): Markdown with preview.
         // fnote: Markdown notes with preview; KeePass and CherryTree files open
         // in the notes feature by themselves where there is one.
-        let notes_as_md = s.mode == Mode::Notes && !explicit;
+        let notes_as_md = s.mode == Mode::Notes && !explicit && s.enabled("markdown");
         if notes_as_md {
             s.split = true;
         }
-        let start_md = s.mode == Mode::Markdown || notes_as_md;
+        let start_md = (s.mode == Mode::Markdown && s.enabled("markdown")) || notes_as_md;
         // A feature opens at start when asked for, or always for a pane.
         let start_feature = ext::feature(s.mode).filter(|f| explicit || f.mode == Mode::Calc);
         match s.mode {
@@ -1985,7 +2018,7 @@ pub fn run(mut s: Settings, default_config: Option<PathBuf>) -> i32 {
         layout(hwnd);
 
         if let Some(first) = files.first() {
-            if first.exists() {
+            if fast_core::path::verbatim(first).exists() {
                 open_path(hwnd, first);
             } else {
                 // A new file, as Notepad does: it is created on the first save.
@@ -2271,6 +2304,9 @@ fn feature_open(hwnd: HWND, f: &Feature, explicit: bool) -> bool {
 
 /// View menu: a feature's mode on or off; the Pro dialog without it.
 fn feature_toggle(hwnd: HWND, mode: Mode) {
+    if !ext::enabled(ext::mode_name(mode)) {
+        return;
+    }
     let Some(f) = ext::feature(mode) else {
         dialogs::pro_gate(hwnd, mode.title());
         return;

@@ -234,7 +234,11 @@ impl Tree {
             let _ = unsafe { SetWindowTextW(self.title, w!("No folder")) };
             return;
         };
-        self.git = fast_tree::find_root(&root).and_then(|r| Git::load(&r));
+        self.git = if crate::ext::enabled("git") {
+            fast_tree::find_root(&root).and_then(|r| Git::load(&r))
+        } else {
+            None
+        };
         // Two levels ("repo/branch-folder") say more than the last folder name alone.
         let tail: Vec<String> = root
             .components()

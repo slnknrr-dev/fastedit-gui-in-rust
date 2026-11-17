@@ -283,7 +283,19 @@ impl Ed {
 
     fn layout_of(&self, text: &[u16], max_w: f32) -> Option<IDWriteTextLayout> {
         let fmt = self.format.as_ref()?;
-        let l = unsafe { dwrite().CreateTextLayout(text, fmt, max_w, f32::MAX) }.ok()?;
+        // DirectWrite breaks lines at VT, FF, NEL and U+2028/2029 too; one
+        // buffer line must stay one layout line, so these draw as a dot (the
+        // same length, offsets do not move).
+        let breaks = |c: u16| matches!(c, 0x0b | 0x0c | 0x1c..=0x1e | 0x85 | 0x2028 | 0x2029);
+        let shown: std::borrow::Cow<[u16]> = if text.iter().any(|&c| breaks(c)) {
+            text.iter()
+                .map(|&c| if breaks(c) { 0x00b7 } else { c })
+                .collect::<Vec<u16>>()
+                .into()
+        } else {
+            text.into()
+        };
+        let l = unsafe { dwrite().CreateTextLayout(&shown, fmt, max_w, f32::MAX) }.ok()?;
         let wrapping = if self.wrap {
             DWRITE_WORD_WRAPPING_WRAP
         } else {
@@ -953,12 +965,19 @@ impl Ed {
                             }
                         }
                     }
+                    // Each line stays in its own band: stacked combining marks
+                    // or tall fallback glyphs must not spill onto neighbours.
+                    rt.PushAxisAlignedClip(
+                        &rect(gutter, y, self.view_w, y + h),
+                        D2D1_ANTIALIAS_MODE_ALIASED,
+                    );
                     rt.DrawTextLayout(
                         Vector2 { X: x0, Y: y },
                         &lay,
                         &res.fg,
                         D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
                     );
+                    rt.PopAxisAlignedClip();
                     if !self.wrap {
                         let mut m = DWRITE_TEXT_METRICS::default();
                         if lay.GetMetrics(&mut m).is_ok()
