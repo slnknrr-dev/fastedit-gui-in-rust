@@ -40,6 +40,8 @@ pub struct Block {
     pub marker: Option<String>,
     /// 0-based source line where the block starts.
     pub line: usize,
+    /// Target of in-document links ("fn:label" for footnotes).
+    pub anchor: Option<String>,
 }
 
 impl Block {
@@ -64,7 +66,16 @@ pub fn parse(src: &str) -> Vec<Block> {
         Ok(l) => l,
         Err(l) => l - 1,
     };
-    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let opts = Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES;
+    // Footnotes: numbers by first reference; definitions go to the end.
+    let mut note_numbers: Vec<String> = Vec::new();
+    let mut notes: Vec<(String, Vec<Block>)> = Vec::new();
+    let mut outside: Option<Vec<Block>> = None;
+    let mut note_label = String::new();
+    let mut last_line = 0;
 
     let mut out: Vec<Block> = Vec::new();
     let mut cur: Option<Block> = None;
@@ -86,6 +97,7 @@ pub fn parse(src: &str) -> Vec<Block> {
 
     for (ev, range) in Parser::new_ext(src, opts).into_offset_iter() {
         let line = line_of(range.start);
+        last_line = line;
         let depth = lists.len() as u8;
         let begin = |kind: Kind,
                      cur: &mut Option<Block>,
@@ -99,6 +111,7 @@ pub fn parse(src: &str) -> Vec<Block> {
                 quote,
                 marker: marker.take(),
                 line,
+                anchor: None,
             });
         };
         match ev {
@@ -197,6 +210,7 @@ pub fn parse(src: &str) -> Vec<Block> {
                         quote,
                         marker: None,
                         line,
+                        anchor: None,
                     });
                 }
                 in_head = false;
@@ -267,11 +281,87 @@ pub fn parse(src: &str) -> Vec<Block> {
                     in_code,
                 );
             }
+            Event::FootnoteReference(label) => {
+                let label = label.to_string();
+                let n = match note_numbers.iter().position(|l| *l == label) {
+                    Some(i) => i + 1,
+                    None => {
+                        note_numbers.push(label.clone());
+                        note_numbers.len()
+                    }
+                };
+                let run = Run {
+                    text: superscript(n),
+                    link: Some(format!("#fn:{label}")),
+                    ..Default::default()
+                };
+                push_run(
+                    run,
+                    &mut row,
+                    &mut cur,
+                    depth,
+                    quote,
+                    &mut marker,
+                    line,
+                    in_code,
+                );
+            }
+            Event::Start(Tag::FootnoteDefinition(l)) => {
+                flush(&mut out, &mut cur);
+                note_label = l.to_string();
+                outside = Some(std::mem::take(&mut out));
+            }
+            Event::End(TagEnd::FootnoteDefinition) => {
+                flush(&mut out, &mut cur);
+                let body = std::mem::take(&mut out);
+                out = outside.take().unwrap_or_default();
+                notes.push((std::mem::take(&mut note_label), body));
+            }
             _ => {}
         }
     }
     flush(&mut out, &mut cur);
+    if !notes.is_empty() {
+        // By reference order; notes nobody refers to come last.
+        notes.sort_by_key(|(l, _)| {
+            note_numbers
+                .iter()
+                .position(|x| x == l)
+                .unwrap_or(usize::MAX)
+        });
+        out.push(Block {
+            kind: Kind::Rule,
+            runs: Vec::new(),
+            depth: 0,
+            quote: 0,
+            marker: None,
+            line: last_line,
+            anchor: None,
+        });
+        for (i, (label, body)) in notes.into_iter().enumerate() {
+            for (j, mut b) in body.into_iter().enumerate() {
+                if j == 0 {
+                    b.marker = Some(format!("{}.", i + 1));
+                    b.anchor = Some(format!("fn:{label}"));
+                }
+                b.depth += 1;
+                out.push(b);
+            }
+        }
+    }
     out
+}
+
+fn superscript(n: usize) -> String {
+    n.to_string()
+        .chars()
+        .map(|c| match c {
+            '1' => '¹',
+            '2' => '²',
+            '3' => '³',
+            d => char::from_u32(0x2070 + d.to_digit(10).unwrap_or(0)).unwrap_or(d),
+        })
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -300,6 +390,7 @@ fn push_run(
             quote,
             marker: marker.take(),
             line,
+            anchor: None,
         });
     }
     let b = cur.as_mut().unwrap();
@@ -325,6 +416,27 @@ fn push_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn footnotes_at_the_end() {
+        let b = parse(
+            "Text[^b] and[^a] again[^b].
+
+[^a]: First.
+[^b]: Second.
+
+After.
+",
+        );
+        assert_eq!(b[0].text(), "Text¹ and² again¹.");
+        assert_eq!(b[0].runs[1].link.as_deref(), Some("#fn:b"));
+        assert_eq!(b[1].text(), "After.");
+        assert_eq!(b[2].kind, Kind::Rule);
+        assert_eq!(b[3].text(), "Second.");
+        assert_eq!(b[3].marker.as_deref(), Some("1."));
+        assert_eq!(b[3].anchor.as_deref(), Some("fn:b"));
+        assert_eq!(b[4].anchor.as_deref(), Some("fn:a"));
+    }
 
     #[test]
     fn headings_and_inline_styles() {
