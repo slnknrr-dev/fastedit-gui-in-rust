@@ -18,6 +18,7 @@ mod infobar;
 mod preview;
 mod print;
 mod status;
+mod tabbar;
 mod theme;
 mod tree;
 
