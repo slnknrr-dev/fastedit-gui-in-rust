@@ -20,7 +20,7 @@ window drawn with Direct2D and DirectWrite, no runtime to install.
 - Tabs: Ctrl+N or Ctrl+T, Ctrl+W, Ctrl+Tab; files from the command line
   and drag and drop open as tabs (`--disable-tabs`: one document per
   window).
-- Paths through `\?`: files named `nul` or `con` and paths longer than
+- Paths through `\\?\`: files named `nul` or `con` and paths longer than
   260 characters open and save without the registry switch.
 - Hex zones: headers, sections and tables of exe, dll, ELF, PNG and ZIP
   files are tinted; Markdown footnotes in the preview.
