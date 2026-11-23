@@ -222,6 +222,8 @@ pub struct Settings {
     pub split: bool,
     pub wrap: bool,
     pub status_bar: bool,
+    /// Documents in tabs (false: one document per window, as Notepad was).
+    pub tabs: bool,
     pub zoom: u16,
     pub font: FontSpec,
     pub theme: Theme,
@@ -252,6 +254,7 @@ pub const VIEW_SWITCHES: &[&str] = &[
     "split",
     "wrap",
     "status-bar",
+    "tabs",
     "readonly",
     "menubar-on-alt",
 ];
@@ -281,6 +284,7 @@ impl Settings {
             split: false,
             wrap: false,
             status_bar: true,
+            tabs: true,
             zoom: 100,
             font: FontSpec::default(),
             theme: Theme::System,
@@ -366,6 +370,7 @@ impl Settings {
             "split" => self.split = parse_bool(v).ok_or_else(bad)?,
             "wrap" => self.wrap = parse_bool(v).ok_or_else(bad)?,
             "status-bar" => self.status_bar = parse_bool(v).ok_or_else(bad)?,
+            "tabs" => self.tabs = parse_bool(v).ok_or_else(bad)?,
             "readonly" => self.readonly = parse_bool(v).ok_or_else(bad)?,
             "menubar-on-alt" => self.menubar_on_alt = parse_bool(v).ok_or_else(bad)?,
             "zoom" => {
@@ -642,7 +647,7 @@ Modes
 
 Switches (in order: the last one wins)
   --enable-NAME | --disable-NAME
-    View:      highlight line-numbers tree split wrap status-bar readonly
+    View:      highlight line-numbers tree split wrap status-bar tabs readonly
                menubar-on-alt
     Features:  markdown hex git export calc notes paint time-travel rates
                (a disabled feature has no menu item and does nothing at start)

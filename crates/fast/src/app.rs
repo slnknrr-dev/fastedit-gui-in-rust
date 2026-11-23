@@ -30,6 +30,9 @@ const TIMER_STATUS: usize = 1;
 mod id {
     pub const NEW: u16 = 101;
     pub const NEW_WINDOW: u16 = 102;
+    pub const CLOSE_TAB: u16 = 112;
+    pub const NEXT_TAB: u16 = 113;
+    pub const PREV_TAB: u16 = 114;
     pub const OPEN: u16 = 103;
     pub const OPEN_FOLDER: u16 = 104;
     pub const SAVE: u16 = 105;
@@ -78,16 +81,10 @@ mod id {
     pub const ABOUT: u16 = 503;
 }
 
-struct App {
-    hwnd: HWND,
+/// One document: a tab.
+struct Doc {
+    /// Its editor; hidden while another tab is active.
     edit: HWND,
-    status: HWND,
-    view_menu: HMENU,
-    theme_menu: HMENU,
-    menu: HMENU,
-    s: Settings,
-    config_note: String,
-    dark: bool,
     path: Option<PathBuf>,
     encoding: Encoding,
     line_ending: LineEnding,
@@ -100,11 +97,102 @@ struct App {
     hexview: HWND,
     /// A feature's window over the editor (image editor, notes, …).
     view: Option<(Mode, Box<dyn ext::View>)>,
-    /// The feature the offer bar suggests for this document.
+    /// The feature the offer bar suggests for this document, and its text.
     offer: Option<Mode>,
+    offer_text: String,
     bin_dirty: bool,
     dirty_before_hex: bool,
     note: String,
+    md_preview: bool,
+    /// A feature's pane next to the editor (calc preview).
+    pane: Option<(Mode, Box<dyn ext::Pane>)>,
+    /// The editor version the pane last saw.
+    pane_version: isize,
+}
+
+impl Doc {
+    fn new(edit: HWND) -> Doc {
+        Doc {
+            edit,
+            path: None,
+            encoding: Encoding::Utf8,
+            line_ending: LineEnding::CrLf,
+            language: Language::Plain,
+            binary: None,
+            bytes: Vec::new(),
+            hex: false,
+            hexview: HWND::default(),
+            view: None,
+            offer: None,
+            offer_text: String::new(),
+            bin_dirty: false,
+            dirty_before_hex: false,
+            note: String::new(),
+            md_preview: false,
+            pane: None,
+            pane_version: -1,
+        }
+    }
+
+    fn name(&self) -> String {
+        self.path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Untitled".into())
+    }
+
+    fn is_dirty(&self) -> bool {
+        if self.view.as_ref().is_some_and(|(_, v)| v.modified()) {
+            return true;
+        }
+        if self.hex {
+            hexview::modified(self.hexview) || self.dirty_before_hex || self.bin_dirty
+        } else if self.binary.is_some() {
+            self.bin_dirty
+        } else {
+            modified(self.edit)
+        }
+    }
+
+    /// Nothing in it yet: a new tab reuses it for the next file opened.
+    fn is_pristine(&self) -> bool {
+        self.path.is_none()
+            && self.binary.is_none()
+            && self.view.is_none()
+            && !self.is_dirty()
+            && get_text(self.edit).is_empty()
+    }
+
+    /// Its windows, for hiding and destroying.
+    fn windows(&self) -> Vec<HWND> {
+        [
+            Some(self.edit),
+            Some(self.hexview),
+            self.view.as_ref().map(|(_, v)| v.hwnd()),
+            self.pane.as_ref().map(|(_, p)| p.hwnd()),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|h| !h.is_invalid())
+        .collect()
+    }
+}
+
+struct App {
+    hwnd: HWND,
+    /// The active tab.
+    d: Doc,
+    /// All tabs in order; the active one's slot is empty (it lives in `d`).
+    docs: Vec<Option<Doc>>,
+    active: usize,
+    status: HWND,
+    view_menu: HMENU,
+    theme_menu: HMENU,
+    menu: HMENU,
+    s: Settings,
+    config_note: String,
+    dark: bool,
     /// A short message in the status bar, shown until `flash_until`.
     flash: String,
     flash_until: Option<std::time::Instant>,
@@ -115,11 +203,6 @@ struct App {
     edit2: HWND,
     preview: HWND,
     tree: HWND,
-    md_preview: bool,
-    /// A feature's pane next to the editor (calc preview).
-    pane: Option<(Mode, Box<dyn ext::Pane>)>,
-    /// The editor version the pane last saw.
-    pane_version: isize,
     last_version: isize,
     last_line: isize,
 }
@@ -143,6 +226,9 @@ thread_local! {
     // The offer bar above the document.
     static INFO: Cell<usize> = const { Cell::new(0) };
     static INFO_ON: Cell<bool> = const { Cell::new(false) };
+    // The tab strip.
+    static TABS: Cell<usize> = const { Cell::new(0) };
+    static TABS_ON: Cell<bool> = const { Cell::new(true) };
     static TREE_W: Cell<f32> = const { Cell::new(240.0) };
     static TREE_SPLIT_X: Cell<i32> = const { Cell::new(-1) };
     static DRAG_TREE: Cell<bool> = const { Cell::new(false) };
@@ -409,6 +495,7 @@ fn build_menu() -> (HMENU, HMENU, HMENU) {
     let f = popup(bar, "&File");
     item(f, id::NEW, "&New\tCtrl+N", true);
     item(f, id::NEW_WINDOW, "New &Window\tCtrl+Shift+N", true);
+    item(f, id::CLOSE_TAB, "&Close Tab\tCtrl+W", true);
     item(f, id::OPEN, "&Open...\tCtrl+O", true);
     item(f, id::OPEN_FOLDER, "Open &Folder...\tCtrl+Shift+O", true);
     item(f, id::SAVE, "&Save\tCtrl+S", true);
@@ -534,6 +621,12 @@ fn accelerators() -> HACCEL {
     let table = [
         (c, k('N'), id::NEW),
         (cs, k('N'), id::NEW_WINDOW),
+        (c, k('T'), id::NEW),
+        (c, k('W'), id::CLOSE_TAB),
+        (c, VK_TAB.0, id::NEXT_TAB),
+        (cs, VK_TAB.0, id::PREV_TAB),
+        (c, VK_NEXT.0, id::NEXT_TAB),
+        (c, VK_PRIOR.0, id::PREV_TAB),
         (c, k('O'), id::OPEN),
         (c, k('S'), id::SAVE),
         (cs, k('S'), id::SAVE_AS),
@@ -573,24 +666,11 @@ fn accelerators() -> HACCEL {
 
 impl App {
     fn name(&self) -> String {
-        self.path
-            .as_ref()
-            .and_then(|p| p.file_name())
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Untitled".into())
+        self.d.name()
     }
 
     fn is_dirty(&self) -> bool {
-        if self.view.as_ref().is_some_and(|(_, v)| v.modified()) {
-            return true;
-        }
-        if self.hex {
-            hexview::modified(self.hexview) || self.dirty_before_hex || self.bin_dirty
-        } else if self.binary.is_some() {
-            self.bin_dirty
-        } else {
-            modified(self.edit)
-        }
+        self.d.is_dirty()
     }
 
     fn sync_menus(&mut self) {
@@ -607,13 +687,13 @@ impl App {
         check(id::LINE_NUMBERS, self.s.line_numbers);
         check(id::SPLIT, self.s.split);
         check(id::TREE, self.s.tree);
-        let mode = if let Some((m, _)) = &self.view {
+        let mode = if let Some((m, _)) = &self.d.view {
             mode_cmd(*m)
-        } else if self.hex {
+        } else if self.d.hex {
             id::MODE_HEX
-        } else if let Some((m, _)) = &self.pane {
+        } else if let Some((m, _)) = &self.d.pane {
             mode_cmd(*m)
-        } else if self.md_preview {
+        } else if self.d.md_preview {
             id::MODE_MD
         } else {
             id::MODE_TEXT
@@ -641,7 +721,7 @@ impl App {
                 MF_BYCOMMAND.0,
             )
         };
-        let readonly_binary = self.binary.is_some();
+        let readonly_binary = self.d.binary.is_some();
         unsafe {
             let en = |id: u16, on: bool| {
                 let _ = EnableMenuItem(
@@ -650,34 +730,34 @@ impl App {
                     MF_BYCOMMAND | if on { MF_ENABLED } else { MF_GRAYED },
                 );
             };
-            en(id::WRAP, !self.hex);
+            en(id::WRAP, !self.d.hex);
             en(id::MODE_TEXT, true);
-            en(id::SAVE, !readonly_binary || self.path.is_none());
+            en(id::SAVE, !readonly_binary || self.d.path.is_none());
             en(
                 id::REPLACE,
-                !self.hex && !readonly_binary && !self.s.readonly,
+                !self.d.hex && !readonly_binary && !self.s.readonly,
             );
-            en(id::GOTO, !self.s.wrap || self.hex);
+            en(id::GOTO, !self.s.wrap || self.d.hex);
             for id in [id::FIND, id::FIND_NEXT, id::FIND_PREV, id::HIGHLIGHT] {
-                en(id, !self.hex);
+                en(id, !self.d.hex);
             }
-            en(id::LINE_NUMBERS, !self.hex);
+            en(id::LINE_NUMBERS, !self.d.hex);
         }
         self.sync_panes();
-        let plain = self.hex;
+        let plain = self.d.hex;
         for v in self.views() {
             editor::set_options(
                 v,
                 self.s.wrap && !plain,
                 self.s.line_numbers && !plain,
                 self.s.highlight && !plain,
-                self.language,
+                self.d.language,
             );
         }
     }
 
     fn views(&self) -> Vec<HWND> {
-        std::iter::once(self.edit)
+        std::iter::once(self.d.edit)
             .chain((!self.edit2.is_invalid()).then_some(self.edit2))
             .collect()
     }
@@ -705,8 +785,8 @@ impl App {
             preview::set_font(self.preview, &self.s.font, self.s.zoom);
         }
         self.apply_ext_look();
-        if !self.hexview.is_invalid() {
-            hexview::set_font(self.hexview, self.s.font.size_pt, self.s.zoom);
+        if !self.d.hexview.is_invalid() {
+            hexview::set_font(self.d.hexview, self.s.font.size_pt, self.s.zoom);
         }
     }
 
@@ -717,6 +797,8 @@ impl App {
         theme::set_app_dark(self.hwnd, self.dark);
         crate::status::set_colors(self.status, self.dark);
         crate::infobar::set_colors(self.dark);
+        let tl = look_of(&self.s, self.dark);
+        crate::tabbar::set_colors(tl.fg, tl.bg, tl.dark);
         let look = look_of(&self.s, self.dark);
         for v in self
             .views()
@@ -734,9 +816,9 @@ impl App {
         if !self.tree.is_invalid() {
             tree::set_look(look.fg, look.bg, look.dark);
         }
-        if !self.hexview.is_invalid() {
-            hexview::set_look(self.hexview, look);
-            theme::apply_control(self.hexview, self.dark);
+        if !self.d.hexview.is_invalid() {
+            hexview::set_look(self.d.hexview, look);
+            theme::apply_control(self.d.hexview, self.dark);
         }
         self.apply_ext_look();
         let gap = look.gutter_bg;
@@ -767,10 +849,10 @@ impl App {
         if self.preview.is_invalid() {
             return;
         }
-        let v = unsafe { send(self.edit, editor::EM_GETVERSION, 0, 0) };
+        let v = unsafe { send(self.d.edit, editor::EM_GETVERSION, 0, 0) };
         if v != self.last_version {
             self.last_version = v;
-            preview::set_markdown(self.preview, &get_text(self.edit));
+            preview::set_markdown(self.preview, &get_text(self.d.edit));
         }
         let active = h(EDIT.get());
         let line = unsafe { send(active, EM_LINEFROMCHAR, usize::MAX, 0) };
@@ -786,6 +868,7 @@ impl App {
             return Some(fast_core::path::absolute(p));
         }
         let base = self
+            .d
             .path
             .as_ref()
             .and_then(|p| p.parent().map(Path::to_path_buf))
@@ -799,7 +882,7 @@ impl App {
             let l = look_of(&self.s, self.dark);
             tree::set_look(l.fg, l.bg, l.dark);
             tree::set_root(self.tree_root());
-            if let Some(p) = &self.path {
+            if let Some(p) = &self.d.path {
                 tree::reveal(p);
             }
         } else if !self.s.tree && !self.tree.is_invalid() {
@@ -807,14 +890,14 @@ impl App {
             self.tree = HWND::default();
         }
         TREE.set(self.tree.0 as usize);
-        let covered = self.view.is_some();
-        let want_preview = self.md_preview && !self.hex && !covered;
+        let covered = self.d.view.is_some();
+        let want_preview = self.d.md_preview && !self.d.hex && !covered;
         // The pane stays while hex or a view covers it, hidden.
-        let pane_shown = self.pane.is_some() && !self.hex && !covered;
-        if let Some((_, p)) = &self.pane {
+        let pane_shown = self.d.pane.is_some() && !self.d.hex && !covered;
+        if let Some((_, p)) = &self.d.pane {
             let _ = unsafe { ShowWindow(p.hwnd(), if pane_shown { SW_SHOW } else { SW_HIDE }) };
         }
-        let want_edit2 = self.s.split && !want_preview && !pane_shown && !self.hex && !covered;
+        let want_edit2 = self.s.split && !want_preview && !pane_shown && !self.d.hex && !covered;
         let look = look_of(&self.s, self.dark);
         if want_preview && self.preview.is_invalid() {
             self.preview = preview::create(self.hwnd, self.preview_look());
@@ -827,20 +910,20 @@ impl App {
             self.preview = HWND::default();
         }
         if want_edit2 && self.edit2.is_invalid() {
-            self.edit2 = editor::create_view(self.hwnd, look, Some(self.edit));
+            self.edit2 = editor::create_view(self.hwnd, look, Some(self.d.edit));
             editor::set_font(self.edit2, &self.s.font, self.s.zoom);
             theme::apply_control(self.edit2, self.dark);
             set_readonly(self.edit2, readonly());
         } else if !want_edit2 && !self.edit2.is_invalid() {
             if EDIT.get() == self.edit2.0 as usize {
-                EDIT.set(self.edit.0 as usize);
+                EDIT.set(self.d.edit.0 as usize);
             }
             let _ = unsafe { DestroyWindow(self.edit2) };
             self.edit2 = HWND::default();
         }
         let second = if !self.preview.is_invalid() {
             self.preview
-        } else if let Some((_, p)) = self.pane.as_ref().filter(|_| pane_shown) {
+        } else if let Some((_, p)) = self.d.pane.as_ref().filter(|_| pane_shown) {
             p.hwnd()
         } else {
             self.edit2
@@ -852,25 +935,26 @@ impl App {
     }
 
     fn update_status(&mut self) {
+        self.refresh_tabs();
         self.update_title();
         self.sync_preview();
         if !self.s.status_bar {
             return;
         }
-        let hexinfo = if self.hex {
-            hexview::info(self.hexview)
+        let hexinfo = if self.d.hex {
+            hexview::info(self.d.hexview)
         } else {
             None
         };
         let flashing = self
             .flash_until
             .is_some_and(|t| std::time::Instant::now() < t);
-        let view_info = match &self.view {
+        let view_info = match &self.d.view {
             Some(_) if flashing => Some((self.flash.clone(), String::new())),
             Some((_, v)) => v.status(),
             None => None,
         };
-        if self.view.is_some() {
+        if self.d.view.is_some() {
             if let Some((info, pos)) = view_info {
                 let parts = [info, pos, String::new(), String::new(), String::new()];
                 for (i, text) in parts.iter().enumerate() {
@@ -912,40 +996,40 @@ impl App {
             self.flash_until = None;
         }
         let mut info = if self.flash.is_empty() {
-            self.note.clone()
+            self.d.note.clone()
         } else {
             self.flash.clone()
         };
-        if self.hex {
+        if self.d.hex {
             let mode = match &hexinfo {
                 Some(i) if i.insert => "INS",
                 _ => "OVR",
             };
             let len = hexinfo.as_ref().map_or(0, |i| i.len);
-            info = match self.binary {
-                Some(_) if !self.note.is_empty() => format!("{} · {mode}", self.note),
+            info = match self.d.binary {
+                Some(_) if !self.d.note.is_empty() => format!("{} · {mode}", self.d.note),
                 Some(k) => match hexinfo.as_ref().and_then(|i| i.zone.as_deref()) {
                     Some(z) => format!("{} · {z} · {mode}", k.describe()),
                     None => format!("{} · {len} bytes · {mode}", k.describe()),
                 },
                 None => format!("Hex · {len} bytes · {mode}"),
             };
-        } else if self.s.highlight && self.language != Language::Plain && info.is_empty() {
-            info = self.language.label().into();
+        } else if self.s.highlight && self.d.language != Language::Plain && info.is_empty() {
+            info = self.d.language.label().into();
         }
         let parts = [
             info,
             pos,
             format!("{}%", self.s.zoom),
-            if self.binary.is_some() {
+            if self.d.binary.is_some() {
                 String::new()
             } else {
-                self.line_ending.label().into()
+                self.d.line_ending.label().into()
             },
-            if self.binary.is_some() {
+            if self.d.binary.is_some() {
                 "Binary".into()
             } else {
-                self.encoding.label().into()
+                self.d.encoding.label().into()
             },
         ];
         for (i, text) in parts.iter().enumerate() {
@@ -969,7 +1053,7 @@ impl App {
     }
 
     fn set_wrap(&mut self, on: bool) {
-        if self.hex {
+        if self.d.hex {
             return;
         }
         self.s.wrap = on;
@@ -977,47 +1061,47 @@ impl App {
     }
 
     fn set_hex(&mut self, on: bool) {
-        if on == self.hex || (on && !ext::enabled("hex")) {
+        if on == self.d.hex || (on && !ext::enabled("hex")) {
             return;
         }
         if on {
-            let bytes = if self.binary.is_some() {
-                self.bytes.clone()
+            let bytes = if self.d.binary.is_some() {
+                self.d.bytes.clone()
             } else {
-                self.dirty_before_hex = modified(self.edit);
-                fast_text::encode(&get_text(self.edit), self.encoding, self.line_ending)
+                self.d.dirty_before_hex = modified(self.d.edit);
+                fast_text::encode(&get_text(self.d.edit), self.d.encoding, self.d.line_ending)
             };
-            if self.hexview.is_invalid() {
-                self.hexview = hexview::create(self.hwnd, look_of(&self.s, self.dark));
-                hexview::set_font(self.hexview, self.s.font.size_pt, self.s.zoom);
-                theme::apply_control(self.hexview, self.dark);
-                HEX_WIN.set(self.hexview.0 as usize);
+            if self.d.hexview.is_invalid() {
+                self.d.hexview = hexview::create(self.hwnd, look_of(&self.s, self.dark));
+                hexview::set_font(self.d.hexview, self.s.font.size_pt, self.s.zoom);
+                theme::apply_control(self.d.hexview, self.dark);
+                HEX_WIN.set(self.d.hexview.0 as usize);
             }
-            hexview::set_bytes(self.hexview, bytes, self.s.readonly);
-            self.hex = true;
+            hexview::set_bytes(self.d.hexview, bytes, self.s.readonly);
+            self.d.hex = true;
             HEX_ON.set(true);
-            EDIT.set(self.hexview.0 as usize);
+            EDIT.set(self.d.hexview.0 as usize);
         } else {
-            if hexview::modified(self.hexview) {
-                let bytes = hexview::bytes(self.hexview);
-                if self.binary.is_some() {
-                    self.bytes = bytes;
-                    self.bin_dirty = true;
+            if hexview::modified(self.d.hexview) {
+                let bytes = hexview::bytes(self.d.hexview);
+                if self.d.binary.is_some() {
+                    self.d.bytes = bytes;
+                    self.d.bin_dirty = true;
                 } else {
                     let d = fast_text::decode_with(&bytes, dialogs::legacy_encoding());
-                    self.encoding = d.encoding;
-                    self.line_ending = d.line_ending;
-                    set_text(self.edit, &d.text);
-                    set_modified(self.edit, true);
+                    self.d.encoding = d.encoding;
+                    self.d.line_ending = d.line_ending;
+                    set_text(self.d.edit, &d.text);
+                    set_modified(self.d.edit, true);
                 }
             }
-            if self.binary.is_some() {
-                set_text(self.edit, &fast_text::decode(&self.bytes).text);
+            if self.d.binary.is_some() {
+                set_text(self.d.edit, &fast_text::decode(&self.d.bytes).text);
                 self.set_ro(true);
             }
-            self.hex = false;
+            self.d.hex = false;
             HEX_ON.set(false);
-            EDIT.set(self.edit.0 as usize);
+            EDIT.set(self.d.edit.0 as usize);
         }
         self.sync_menus();
         layout(self.hwnd);
@@ -1030,18 +1114,18 @@ impl App {
     fn new_doc(&mut self) {
         self.drop_view();
         self.set_offer(None, "");
-        self.hex = false;
+        self.d.hex = false;
         HEX_ON.set(false);
-        EDIT.set(self.edit.0 as usize);
-        self.bin_dirty = false;
-        self.binary = None;
-        self.bytes.clear();
-        self.path = None;
-        self.encoding = Encoding::Utf8;
-        self.line_ending = LineEnding::CrLf;
-        self.language = Language::Plain;
-        set_text(self.edit, "");
-        set_modified(self.edit, false);
+        EDIT.set(self.d.edit.0 as usize);
+        self.d.bin_dirty = false;
+        self.d.binary = None;
+        self.d.bytes.clear();
+        self.d.path = None;
+        self.d.encoding = Encoding::Utf8;
+        self.d.line_ending = LineEnding::CrLf;
+        self.d.language = Language::Plain;
+        set_text(self.d.edit, "");
+        set_modified(self.d.edit, false);
         self.set_ro(self.s.readonly);
         self.sync_menus();
         self.update_status();
@@ -1054,18 +1138,18 @@ impl App {
         let bytes = std::fs::read(fast_core::path::verbatim(path))
             .map_err(|e| format!("Cannot open {}:\n{e}", path.display()))?;
         self.new_doc();
-        self.path = Some(path.to_path_buf());
-        self.language = Language::from_path(path);
+        self.d.path = Some(path.to_path_buf());
+        self.d.language = Language::from_path(path);
         if let Some(kind) = fast_hex::detect(&bytes) {
-            self.binary = Some(kind);
-            self.bytes = bytes;
+            self.d.binary = Some(kind);
+            self.d.bytes = bytes;
             if ext::enabled("hex") {
                 self.set_hex(true);
             } else {
                 // Without the hex editor: the bytes as text, read-only. NUL would
                 // end a Win32 string, so it shows as a dot.
-                let text = fast_text::decode(&self.bytes).text.replace('\0', "·");
-                set_text(self.edit, &text);
+                let text = fast_text::decode(&self.d.bytes).text.replace('\0', "·");
+                set_text(self.d.edit, &text);
                 self.set_ro(true);
             }
             let doc = self.doc(false);
@@ -1088,10 +1172,10 @@ impl App {
             }
         } else {
             let d = fast_text::decode_with(&bytes, dialogs::legacy_encoding());
-            self.encoding = d.encoding;
-            self.line_ending = d.line_ending;
-            set_text(self.edit, &d.text);
-            set_modified(self.edit, false);
+            self.d.encoding = d.encoding;
+            self.d.line_ending = d.line_ending;
+            set_text(self.d.edit, &d.text);
+            set_modified(self.d.edit, false);
             self.set_ro(self.s.readonly);
         }
         self.sync_menus();
@@ -1108,61 +1192,61 @@ impl App {
     }
 
     fn write(&mut self, path: &Path) -> Result<(), String> {
-        let from_view = match &mut self.view {
+        let from_view = match &mut self.d.view {
             Some((_, v)) => v.save(path).transpose()?,
             None => None,
         };
         let bytes = if let Some(b) = &from_view {
             b.clone()
-        } else if self.hex {
-            hexview::bytes(self.hexview)
-        } else if self.binary.is_some() {
-            self.bytes.clone()
+        } else if self.d.hex {
+            hexview::bytes(self.d.hexview)
+        } else if self.d.binary.is_some() {
+            self.d.bytes.clone()
         } else {
-            fast_text::encode(&get_text(self.edit), self.encoding, self.line_ending)
+            fast_text::encode(&get_text(self.d.edit), self.d.encoding, self.d.line_ending)
         };
         std::fs::write(fast_core::path::verbatim(path), bytes)
             .map_err(|e| format!("Cannot save {}:\n{e}", path.display()))?;
         if let Some(written) = from_view {
-            if let Some((_, v)) = &mut self.view {
+            if let Some((_, v)) = &mut self.d.view {
                 v.saved();
             }
             // What is under the view matches the file again.
-            if self.binary.is_some() {
-                if self.hex {
-                    hexview::set_bytes(self.hexview, written.clone(), self.s.readonly);
+            if self.d.binary.is_some() {
+                if self.d.hex {
+                    hexview::set_bytes(self.d.hexview, written.clone(), self.s.readonly);
                 }
-                self.bytes = written;
+                self.d.bytes = written;
             } else {
-                set_text(self.edit, &String::from_utf8_lossy(&written));
+                set_text(self.d.edit, &String::from_utf8_lossy(&written));
             }
         }
-        self.path = Some(path.to_path_buf());
-        self.language = Language::from_path(path);
-        if self.hex {
-            let saved = hexview::bytes(self.hexview);
-            hexview::set_modified(self.hexview, false);
-            self.dirty_before_hex = false;
-            if self.binary.is_some() {
-                self.bytes = saved;
+        self.d.path = Some(path.to_path_buf());
+        self.d.language = Language::from_path(path);
+        if self.d.hex {
+            let saved = hexview::bytes(self.d.hexview);
+            hexview::set_modified(self.d.hexview, false);
+            self.d.dirty_before_hex = false;
+            if self.d.binary.is_some() {
+                self.d.bytes = saved;
             } else {
                 // The text view shows what was saved.
                 let d = fast_text::decode(&saved);
-                set_text(self.edit, &d.text);
+                set_text(self.d.edit, &d.text);
             }
         }
-        self.bin_dirty = false;
-        set_modified(self.edit, false);
+        self.d.bin_dirty = false;
+        set_modified(self.d.edit, false);
         self.sync_menus();
         self.update_status();
         if !self.tree.is_invalid() {
-            tree::refresh(self.path.as_deref());
+            tree::refresh(self.d.path.as_deref());
         }
         Ok(())
     }
 
     fn insert_time_date(&self) {
-        if self.hex || self.s.readonly {
+        if self.d.hex || self.s.readonly {
             return;
         }
         let t = unsafe { GetLocalTime() };
@@ -1171,7 +1255,7 @@ impl App {
             t.wHour, t.wMinute, t.wYear, t.wMonth, t.wDay
         );
         let w = crate::wide(&s);
-        unsafe { send(self.edit, EM_REPLACESEL, 1, w.as_ptr() as isize) };
+        unsafe { send(self.d.edit, EM_REPLACESEL, 1, w.as_ptr() as isize) };
     }
 
     fn about_info(&self) -> dialogs::AboutInfo {
@@ -1238,18 +1322,27 @@ fn layout(hwnd: HWND) {
         }
         X0.set(x0);
         let w = (rc.right - x0).max(0);
-        // The offer bar over the document, the document below it.
+        // The tab strip, then the offer bar, then the document.
+        let tabs = TABS.get();
+        let ty = if tabs != 0 {
+            let th = crate::tabbar::height(hwnd).min(ht);
+            let _ = MoveWindow(h(tabs), x0, 0, w, th, true);
+            let _ = ShowWindow(h(tabs), SW_SHOW);
+            th
+        } else {
+            0
+        };
         let info = INFO.get();
         let y0 = if INFO_ON.get() && info != 0 {
-            let bh = crate::infobar::height(hwnd).min(ht);
-            let _ = MoveWindow(h(info), x0, 0, w, bh, true);
+            let bh = crate::infobar::height(hwnd).min(ht - ty);
+            let _ = MoveWindow(h(info), x0, ty, w, bh, true);
             let _ = ShowWindow(h(info), SW_SHOW);
-            bh
+            ty + bh
         } else {
             if info != 0 {
                 let _ = ShowWindow(h(info), SW_HIDE);
             }
-            0
+            ty
         };
         let ht = ht - y0;
         let second = SECOND.get();
@@ -1314,17 +1407,17 @@ fn confirm_discard(hwnd: HWND) -> bool {
 fn save(hwnd: HWND, ask: bool) -> bool {
     let Some((current, enc, eol, binary, hex)) = with(|a| {
         (
-            a.path.clone(),
-            a.encoding,
-            a.line_ending,
-            a.binary.is_some(),
-            a.hex,
+            a.d.path.clone(),
+            a.d.encoding,
+            a.d.line_ending,
+            a.d.binary.is_some(),
+            a.d.hex,
         )
     }) else {
         return false;
     };
     // A view that saves its own formats (notes, images) names them.
-    let types = with(|a| a.view.as_ref().map(|(_, v)| v.file_types())).flatten();
+    let types = with(|a| a.d.view.as_ref().map(|(_, v)| v.file_types())).flatten();
     if let Some(types) = types.filter(|t| !t.is_empty()) {
         let path = match (&current, ask) {
             (Some(p), false) => p.clone(),
@@ -1368,7 +1461,7 @@ fn save(hwnd: HWND, ask: bool) -> bool {
         },
     };
     if !binary && !hex {
-        let lost = with(|a| fast_text::unencodable(&get_text(a.edit), enc)).unwrap_or(0);
+        let lost = with(|a| fast_text::unencodable(&get_text(a.d.edit), enc)).unwrap_or(0);
         if lost > 0 {
             let msg = format!(
                 "{lost} character(s) cannot be stored in {} and will be saved as \"?\".
@@ -1389,8 +1482,8 @@ Save anyway?",
             }
         }
         with(|a| {
-            a.encoding = enc;
-            a.line_ending = eol;
+            a.d.encoding = enc;
+            a.d.line_ending = eol;
         });
     }
     match with(|a| a.write(&path)) {
@@ -1404,8 +1497,21 @@ Save anyway?",
 }
 
 fn open_path(hwnd: HWND, path: &Path) {
+    // With tabs: the tab that has the file, or a new one unless this one
+    // is empty.
+    if tabs_on() {
+        let target = fast_core::path::display(&fast_core::path::absolute(path));
+        if with(|a| a.select_path(&target)) == Some(true) {
+            return;
+        }
+        with(|a| {
+            if !a.d.is_pristine() {
+                a.new_tab();
+            }
+        });
+    }
     // A view stays when the next file suits it (one image after another).
-    let previous = with(|a| a.view.as_ref().map(|v| v.0)).flatten();
+    let previous = with(|a| a.d.view.as_ref().map(|v| v.0)).flatten();
     match with(|a| a.open(path)) {
         Some(Err(e)) => dialogs::error(Some(hwnd), &e),
         Some(Ok(())) => {
@@ -1455,13 +1561,27 @@ fn on_command(hwnd: HWND, cmd: u16) {
     unsafe {
         match cmd {
             id::NEW => {
-                if confirm_discard(hwnd) {
+                if tabs_on() {
+                    with(|a| a.new_tab());
+                } else if confirm_discard(hwnd) {
                     with(|a| a.new_doc());
                 }
             }
+            id::CLOSE_TAB => close_tab(hwnd),
+            id::NEXT_TAB | id::PREV_TAB => {
+                with(|a| {
+                    let n = a.docs.len();
+                    let i = if cmd == id::NEXT_TAB {
+                        (a.active + 1) % n
+                    } else {
+                        (a.active + n - 1) % n
+                    };
+                    a.switch_to(i);
+                });
+            }
             id::NEW_WINDOW => spawn(None),
             id::OPEN => {
-                if confirm_discard(hwnd) {
+                if tabs_on() || confirm_discard(hwnd) {
                     if let Some(p) = dialogs::open_file(hwnd) {
                         open_path(hwnd, &p);
                     }
@@ -1480,7 +1600,7 @@ fn on_command(hwnd: HWND, cmd: u16) {
                 None => dialogs::pro_gate(hwnd, "Single-file export"),
             },
             crate::infobar::CMD_ACCEPT => {
-                if let Some(m) = with(|a| a.offer).flatten() {
+                if let Some(m) = with(|a| a.d.offer).flatten() {
                     feature_toggle(hwnd, m);
                 }
             }
@@ -1490,10 +1610,10 @@ fn on_command(hwnd: HWND, cmd: u16) {
             id::PAGE_SETUP => crate::print::page_setup(hwnd),
             id::PRINT => {
                 let job = with(|a| {
-                    let text = if a.hex {
-                        fast_hex::dump(&hexview::bytes(a.hexview), usize::MAX)
+                    let text = if a.d.hex {
+                        fast_hex::dump(&hexview::bytes(a.d.hexview), usize::MAX)
                     } else {
-                        get_text(a.edit)
+                        get_text(a.d.edit)
                     };
                     (a.name(), text, a.s.font.clone())
                 });
@@ -1605,7 +1725,7 @@ fn on_command(hwnd: HWND, cmd: u16) {
                 if close_view(hwnd) {
                     with(|a| {
                         a.set_hex(false);
-                        a.md_preview = false;
+                        a.d.md_preview = false;
                         a.drop_pane();
                         a.sync_menus();
                     });
@@ -1615,7 +1735,7 @@ fn on_command(hwnd: HWND, cmd: u16) {
                 if close_view(hwnd) {
                     with(|a| {
                         a.set_hex(false);
-                        a.md_preview = !a.md_preview;
+                        a.d.md_preview = !a.d.md_preview;
                         a.drop_pane();
                         a.sync_menus();
                     });
@@ -1639,8 +1759,8 @@ fn on_command(hwnd: HWND, cmd: u16) {
             }
             tree::CMD_OPEN => {
                 if let Some(p) = tree::take_request() {
-                    let same = with(|a| a.path.as_deref() == Some(p.as_path())) == Some(true);
-                    if !same && confirm_discard(hwnd) {
+                    let same = with(|a| a.d.path.as_deref() == Some(p.as_path())) == Some(true);
+                    if !same && (tabs_on() || confirm_discard(hwnd)) {
                         open_path(hwnd, &p);
                     }
                     let _ = SetFocus(Some(h(EDIT.get())));
@@ -1654,12 +1774,12 @@ fn on_command(hwnd: HWND, cmd: u16) {
             tree::CMD_HISTORY => match ext::feature(Mode::TimeTravel) {
                 Some(f) => {
                     if let Some(p) = tree::take_request() {
-                        let same = with(|a| a.path.as_deref() == Some(p.as_path())) == Some(true);
+                        let same = with(|a| a.d.path.as_deref() == Some(p.as_path())) == Some(true);
                         if !same && confirm_discard(hwnd) {
                             open_path(hwnd, &p);
                         }
                     }
-                    if with(|a| a.view.as_ref().map(|v| v.0)) != Some(Some(Mode::TimeTravel)) {
+                    if with(|a| a.d.view.as_ref().map(|v| v.0)) != Some(Some(Mode::TimeTravel)) {
                         feature_open(hwnd, f, true);
                     }
                 }
@@ -1667,7 +1787,7 @@ fn on_command(hwnd: HWND, cmd: u16) {
             },
             id::SPLIT => {
                 with(|a| {
-                    if !a.hex {
+                    if !a.d.hex {
                         a.s.split = !a.s.split;
                         a.sync_menus();
                     }
@@ -1675,7 +1795,7 @@ fn on_command(hwnd: HWND, cmd: u16) {
             }
             id::MODE_HEX => {
                 if close_view(hwnd) {
-                    with(|a| a.set_hex(!a.hex));
+                    with(|a| a.set_hex(!a.d.hex));
                 }
             }
             c if cmd_mode(c).is_some() => {
@@ -1839,18 +1959,49 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 LRESULT(0)
             }
             WM_DROPFILES => {
-                let drop = windows::Win32::UI::Shell::HDROP(wp.0 as _);
-                let mut buf = [0u16; 1024];
-                let n = windows::Win32::UI::Shell::DragQueryFileW(drop, 0, Some(&mut buf)) as usize;
-                windows::Win32::UI::Shell::DragFinish(drop);
-                if n > 0 && confirm_discard(hwnd) {
-                    open_path(hwnd, Path::new(&String::from_utf16_lossy(&buf[..n])));
+                use windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
+                let drop = HDROP(wp.0 as _);
+                // Every file, each in its tab (one file without tabs).
+                let count = DragQueryFileW(drop, u32::MAX, None) as usize;
+                let mut paths = Vec::new();
+                for i in 0..count {
+                    let mut buf = vec![0u16; 32768];
+                    let n = DragQueryFileW(drop, i as u32, Some(&mut buf)) as usize;
+                    if n > 0 {
+                        paths.push(PathBuf::from(String::from_utf16_lossy(&buf[..n])));
+                    }
+                }
+                DragFinish(drop);
+                if tabs_on() {
+                    for p in paths {
+                        open_path(hwnd, &p);
+                    }
+                } else if let Some(p) = paths.first() {
+                    if confirm_discard(hwnd) {
+                        open_path(hwnd, p);
+                    }
                 }
                 LRESULT(0)
             }
             WM_CLOSE => {
-                if confirm_discard(hwnd) {
+                if confirm_all(hwnd) {
                     let _ = DestroyWindow(hwnd);
+                }
+                LRESULT(0)
+            }
+            crate::tabbar::MSG => {
+                let i = lp.0 as usize;
+                match wp.0 {
+                    crate::tabbar::SELECT => {
+                        with(|a| a.switch_to(i));
+                    }
+                    crate::tabbar::CLOSE => {
+                        with(|a| a.switch_to(i));
+                        close_tab(hwnd);
+                    }
+                    _ => {
+                        with(|a| a.new_tab());
+                    }
                 }
                 LRESULT(0)
             }
@@ -1947,6 +2098,10 @@ pub fn run(mut s: Settings, default_config: Option<PathBuf>) -> i32 {
         let edit = create_edit(hwnd);
         let status = crate::status::create(hwnd);
         INFO.set(crate::infobar::create(hwnd).0 as usize);
+        if s.tabs {
+            TABS.set(crate::tabbar::create(hwnd).0 as usize);
+        }
+        TABS_ON.set(s.tabs);
         if s.status_bar {
             let _ = ShowWindow(status, SW_SHOW);
         }
@@ -1969,9 +2124,13 @@ pub fn run(mut s: Settings, default_config: Option<PathBuf>) -> i32 {
         let readonly = s.readonly;
 
         APP.with(|a| {
+            let mut d = Doc::new(edit);
+            d.note = note;
             *a.borrow_mut() = Some(App {
                 hwnd,
-                edit,
+                d,
+                docs: vec![None],
+                active: 0,
                 status,
                 view_menu,
                 theme_menu,
@@ -1979,19 +2138,6 @@ pub fn run(mut s: Settings, default_config: Option<PathBuf>) -> i32 {
                 s,
                 config_note,
                 dark: false,
-                path: None,
-                encoding: Encoding::Utf8,
-                line_ending: LineEnding::CrLf,
-                language: Language::Plain,
-                binary: None,
-                bytes: Vec::new(),
-                hex: false,
-                hexview: HWND::default(),
-                view: None,
-                offer: None,
-                bin_dirty: false,
-                dirty_before_hex: false,
-                note,
                 flash: String::new(),
                 flash_until: None,
                 default_config,
@@ -2000,9 +2146,6 @@ pub fn run(mut s: Settings, default_config: Option<PathBuf>) -> i32 {
                 edit2: HWND::default(),
                 preview: HWND::default(),
                 tree: HWND::default(),
-                md_preview: false,
-                pane: None,
-                pane_version: -1,
                 last_version: -1,
                 last_line: -1,
             })
@@ -2020,22 +2163,26 @@ pub fn run(mut s: Settings, default_config: Option<PathBuf>) -> i32 {
             } else {
                 // A new file, as Notepad does: it is created on the first save.
                 with(|a| {
-                    a.path = Some(first.clone());
-                    a.language = Language::from_path(first);
+                    a.d.path = Some(first.clone());
+                    a.d.language = Language::from_path(first);
                     a.sync_menus();
                 });
             }
         }
         for more in files.iter().skip(1) {
-            spawn(Some(more));
+            if tabs_on() {
+                open_path(hwnd, more);
+            } else {
+                spawn(Some(more));
+            }
         }
         if start_hex {
             with(|a| a.set_hex(true));
         } else if start_md {
-            with(|a| a.md_preview = true);
+            with(|a| a.d.md_preview = true);
         }
         if let Some(f) = start_feature {
-            if with(|a| a.view.is_none()) == Some(true) {
+            if with(|a| a.d.view.is_none()) == Some(true) {
                 feature_open(hwnd, f, true);
             }
         }
@@ -2096,15 +2243,15 @@ impl App {
     fn doc(&self, explicit: bool) -> ext::Doc {
         ext::Doc {
             owner: self.hwnd,
-            path: self.path.clone(),
-            binary: self.binary,
-            bytes: if self.hex && self.binary.is_some() {
-                hexview::bytes(self.hexview)
+            path: self.d.path.clone(),
+            binary: self.d.binary,
+            bytes: if self.d.hex && self.d.binary.is_some() {
+                hexview::bytes(self.d.hexview)
             } else {
-                self.bytes.clone()
+                self.d.bytes.clone()
             },
-            text: if self.binary.is_none() {
-                get_text(self.edit)
+            text: if self.d.binary.is_none() {
+                get_text(self.d.edit)
             } else {
                 String::new()
             },
@@ -2116,10 +2263,10 @@ impl App {
 
     fn apply_ext_look(&mut self) {
         let look = self.look();
-        if let Some((_, v)) = &mut self.view {
+        if let Some((_, v)) = &mut self.d.view {
             v.set_look(&look);
         }
-        if let Some((_, p)) = &mut self.pane {
+        if let Some((_, p)) = &mut self.d.pane {
             p.set_look(&look);
         }
     }
@@ -2127,22 +2274,22 @@ impl App {
     fn show_view(&mut self, mode: Mode, mut v: Box<dyn ext::View>, update: Option<ext::DocUpdate>) {
         if let Some(u) = update {
             if u.path.is_some() {
-                self.path = u.path;
+                self.d.path = u.path;
             }
-            self.binary = Some(u.binary);
-            self.bytes = u.bytes;
-            self.bin_dirty |= u.modified;
-            if self.hex {
-                hexview::set_bytes(self.hexview, self.bytes.clone(), self.s.readonly);
+            self.d.binary = Some(u.binary);
+            self.d.bytes = u.bytes;
+            self.d.bin_dirty |= u.modified;
+            if self.d.hex {
+                hexview::set_bytes(self.d.hexview, self.d.bytes.clone(), self.s.readonly);
             }
         }
         v.set_look(&self.look());
         let hw = v.hwnd();
         VIEW_WIN.set(hw.0 as usize);
         VIEW_DIALOG.set(v.dialog_keys());
-        self.view = Some((mode, v));
+        self.d.view = Some((mode, v));
         EDIT.set(hw.0 as usize);
-        self.note.clear();
+        self.d.note.clear();
         self.set_offer(None, "");
         self.sync_menus();
         layout(self.hwnd);
@@ -2154,19 +2301,19 @@ impl App {
 
     /// Leave the view, if it agrees. A binary document goes back to hex.
     fn close_view(&mut self) -> Result<(), String> {
-        let Some((mode, mut v)) = self.view.take() else {
+        let Some((mode, mut v)) = self.d.view.take() else {
             return Ok(());
         };
         match v.close() {
             Err(e) => {
-                self.view = Some((mode, v));
+                self.d.view = Some((mode, v));
                 return Err(e);
             }
             Ok(Some(bytes)) => {
-                self.bytes = bytes;
-                self.bin_dirty = true;
-                if self.hex {
-                    hexview::set_bytes(self.hexview, self.bytes.clone(), self.s.readonly);
+                self.d.bytes = bytes;
+                self.d.bin_dirty = true;
+                if self.d.hex {
+                    hexview::set_bytes(self.d.hexview, self.d.bytes.clone(), self.s.readonly);
                 }
             }
             Ok(None) => {}
@@ -2174,12 +2321,12 @@ impl App {
         let _ = unsafe { DestroyWindow(v.hwnd()) };
         VIEW_WIN.set(0);
         VIEW_DIALOG.set(false);
-        EDIT.set(if self.hex {
-            self.hexview.0
+        EDIT.set(if self.d.hex {
+            self.d.hexview.0
         } else {
-            self.edit.0
+            self.d.edit.0
         } as usize);
-        if self.binary.is_some() && !self.hex {
+        if self.d.binary.is_some() && !self.d.hex {
             self.set_hex(true);
         } else {
             self.sync_menus();
@@ -2195,7 +2342,7 @@ impl App {
     /// New document: the view goes without asking (the document was
     /// saved or discarded already).
     fn drop_view(&mut self) {
-        if let Some((_, v)) = self.view.take() {
+        if let Some((_, v)) = self.d.view.take() {
             let _ = unsafe { DestroyWindow(v.hwnd()) };
         }
         VIEW_WIN.set(0);
@@ -2204,36 +2351,36 @@ impl App {
 
     fn set_pane(&mut self, mode: Mode, mut p: Box<dyn ext::Pane>) {
         self.drop_pane();
-        if self.hex {
+        if self.d.hex {
             self.set_hex(false);
         }
-        self.md_preview = false;
+        self.d.md_preview = false;
         p.set_look(&self.look());
-        self.pane = Some((mode, p));
-        self.pane_version = -1;
+        self.d.pane = Some((mode, p));
+        self.d.pane_version = -1;
         self.sync_menus();
     }
 
     fn drop_pane(&mut self) {
-        if let Some((_, p)) = self.pane.take() {
+        if let Some((_, p)) = self.d.pane.take() {
             let _ = unsafe { DestroyWindow(p.hwnd()) };
         }
     }
 
     /// The pane follows the editor: new text, or `scrolled`.
     fn sync_pane(&mut self, scrolled: bool) {
-        if self.pane.is_none() || self.hex || self.view.is_some() {
+        if self.d.pane.is_none() || self.d.hex || self.d.view.is_some() {
             return;
         }
-        let v = unsafe { send(self.edit, editor::EM_GETVERSION, 0, 0) };
-        let changed = v != self.pane_version;
+        let v = unsafe { send(self.d.edit, editor::EM_GETVERSION, 0, 0) };
+        let changed = v != self.d.pane_version;
         if !changed && !scrolled {
             return;
         }
-        self.pane_version = v;
-        let text = changed.then(|| get_text(self.edit));
-        let rows = editor::visible_lines(self.edit);
-        if let Some((_, p)) = &mut self.pane {
+        self.d.pane_version = v;
+        let text = changed.then(|| get_text(self.d.edit));
+        let rows = editor::visible_lines(self.d.edit);
+        if let Some((_, p)) = &mut self.d.pane {
             p.sync(text.as_deref(), rows);
         }
     }
@@ -2241,22 +2388,25 @@ impl App {
     /// Markdown for File → Export, its title and the folder for images.
     fn export_source(&self) -> (String, String, PathBuf) {
         let title = self
+            .d
             .path
             .as_ref()
             .and_then(|p| p.file_stem())
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "Untitled".into());
         let dir = self
+            .d
             .path
             .as_ref()
             .and_then(|p| p.parent().map(Path::to_path_buf))
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_default();
         let md = self
+            .d
             .view
             .as_ref()
             .and_then(|(_, v)| v.markdown(&title))
-            .unwrap_or_else(|| get_text(self.edit));
+            .unwrap_or_else(|| get_text(self.d.edit));
         (md, title, dir)
     }
 }
@@ -2276,7 +2426,7 @@ fn close_view(hwnd: HWND) -> bool {
 /// Open a feature for the current document. The feature may show dialogs
 /// (a password), so the app is not borrowed while it runs.
 fn feature_open(hwnd: HWND, f: &Feature, explicit: bool) -> bool {
-    if with(|a| a.view.is_some()) == Some(true) && !close_view(hwnd) {
+    if with(|a| a.d.view.is_some()) == Some(true) && !close_view(hwnd) {
         return false;
     }
     let Some(doc) = with(|a| a.doc(explicit)) else {
@@ -2308,8 +2458,12 @@ fn feature_toggle(hwnd: HWND, mode: Mode) {
         dialogs::pro_gate(hwnd, mode.title());
         return;
     };
-    let Some((view, pane)) = with(|a| (a.view.as_ref().map(|v| v.0), a.pane.as_ref().map(|p| p.0)))
-    else {
+    let Some((view, pane)) = with(|a| {
+        (
+            a.d.view.as_ref().map(|v| v.0),
+            a.d.pane.as_ref().map(|p| p.0),
+        )
+    }) else {
         return;
     };
     if view == Some(mode) {
@@ -2336,7 +2490,7 @@ fn auto_open(hwnd: HWND) {
 
 /// A view asked for something (ext::REQUEST).
 fn view_request(_hwnd: HWND, view: HWND) {
-    let req = with(|a| match &mut a.view {
+    let req = with(|a| match &mut a.d.view {
         Some((_, v)) if v.hwnd() == view => v.take_request(),
         _ => None,
     })
@@ -2348,10 +2502,10 @@ fn view_request(_hwnd: HWND, view: HWND) {
                 // As one undoable edit: select all, replace.
                 let w = crate::wide(&text.replace("\r\n", "\n").replace('\n', "\r\n"));
                 unsafe {
-                    send(a.edit, EM_SETSEL, 0, -1);
-                    send(a.edit, EM_REPLACESEL, 1, w.as_ptr() as isize);
-                    send(a.edit, EM_SETSEL, 0, 0);
-                    send(a.edit, EM_SCROLLCARET, 0, 0);
+                    send(a.d.edit, EM_SETSEL, 0, -1);
+                    send(a.d.edit, EM_REPLACESEL, 1, w.as_ptr() as isize);
+                    send(a.d.edit, EM_SETSEL, 0, 0);
+                    send(a.d.edit, EM_SCROLLCARET, 0, 0);
                 }
                 a.update_status();
             });
@@ -2376,7 +2530,8 @@ fn export(hwnd: HWND, f: ext::Export, html: bool) {
 impl App {
     /// Show or hide the offer bar.
     fn set_offer(&mut self, mode: Option<Mode>, text: &str) {
-        self.offer = mode;
+        self.d.offer = mode;
+        self.d.offer_text = text.to_string();
         let on = mode.is_some();
         if on {
             let button = match mode.and_then(ext::feature) {
@@ -2388,6 +2543,189 @@ impl App {
         if INFO_ON.get() != on {
             INFO_ON.set(on);
             layout(self.hwnd);
+        }
+    }
+}
+
+// ---------- tabs ----------
+
+fn tabs_on() -> bool {
+    TABS_ON.get()
+}
+
+/// Close the active tab, asking to save it first. The last tab closes
+/// the window, as in Notepad.
+fn close_tab(hwnd: HWND) {
+    if !tabs_on() {
+        let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        return;
+    }
+    if confirm_discard(hwnd) && with(|a| a.close_active()) == Some(true) {
+        let _ = unsafe { DestroyWindow(hwnd) };
+    }
+}
+
+/// Before the window closes: every unsaved tab, one by one.
+fn confirm_all(hwnd: HWND) -> bool {
+    if !tabs_on() {
+        return confirm_discard(hwnd);
+    }
+    let n = with(|a| a.docs.len()).unwrap_or(0);
+    for i in 0..n {
+        if with(|a| a.tab_dirty(i)) == Some(true) {
+            with(|a| a.switch_to(i));
+            if !confirm_discard(hwnd) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+impl App {
+    /// An editor for a new tab, looking like the others.
+    fn new_editor(&self) -> HWND {
+        let e = create_edit(self.hwnd);
+        editor::set_font(e, &self.s.font, self.s.zoom);
+        editor::set_look(e, look_of(&self.s, self.dark));
+        theme::apply_control(e, self.dark);
+        set_readonly(e, self.s.readonly);
+        e
+    }
+
+    fn tab_dirty(&self, i: usize) -> bool {
+        match self.docs.get(i) {
+            Some(Some(d)) => d.is_dirty(),
+            Some(None) => self.d.is_dirty(),
+            None => false,
+        }
+    }
+
+    fn refresh_tabs(&self) {
+        if TABS.get() == 0 {
+            return;
+        }
+        let items = self
+            .docs
+            .iter()
+            .map(|slot| {
+                let d = slot.as_ref().unwrap_or(&self.d);
+                (d.name(), d.is_dirty())
+            })
+            .collect();
+        crate::tabbar::set(items, self.active);
+    }
+
+    /// Windows derived from the active document (split view, preview):
+    /// they are made again for the next one.
+    fn drop_derived(&mut self) {
+        if !self.edit2.is_invalid() {
+            let _ = unsafe { DestroyWindow(self.edit2) };
+            self.edit2 = HWND::default();
+        }
+        if !self.preview.is_invalid() {
+            let _ = unsafe { DestroyWindow(self.preview) };
+            self.preview = HWND::default();
+        }
+        SECOND.set(0);
+        self.last_version = -1;
+        self.last_line = -1;
+    }
+
+    /// After the active document changed: the cells layout() reads, the
+    /// offer bar, menus, panes and the title follow it.
+    fn after_switch(&mut self) {
+        let d = &self.d;
+        MAIN_EDIT.set(d.edit.0 as usize);
+        HEX_WIN.set(d.hexview.0 as usize);
+        HEX_ON.set(d.hex);
+        let view = d.view.as_ref().map(|(_, v)| (v.hwnd(), v.dialog_keys()));
+        VIEW_WIN.set(view.map_or(0, |(h, _)| h.0 as usize));
+        VIEW_DIALOG.set(view.is_some_and(|(_, k)| k));
+        EDIT.set(match view {
+            Some((h, _)) => h.0 as usize,
+            None if d.hex => d.hexview.0 as usize,
+            None => d.edit.0 as usize,
+        });
+        let (offer, text) = (d.offer, d.offer_text.clone());
+        self.set_offer(offer, &text);
+        self.sync_menus();
+        layout(self.hwnd);
+        if !self.tree.is_invalid() {
+            if let Some(p) = &self.d.path {
+                tree::reveal(p);
+            }
+        }
+        self.shown_title.clear();
+        self.update_status();
+        unsafe {
+            let _ = SetFocus(Some(h(EDIT.get())));
+        }
+    }
+
+    fn switch_to(&mut self, i: usize) {
+        if i == self.active || i >= self.docs.len() {
+            return;
+        }
+        for w in self.d.windows() {
+            let _ = unsafe { ShowWindow(w, SW_HIDE) };
+        }
+        self.drop_derived();
+        let Some(next) = self.docs[i].take() else {
+            return;
+        };
+        let cur = std::mem::replace(&mut self.d, next);
+        self.docs[self.active] = Some(cur);
+        self.active = i;
+        self.after_switch();
+    }
+
+    /// A new empty tab after the active one.
+    fn new_tab(&mut self) {
+        let e = self.new_editor();
+        let _ = unsafe { ShowWindow(e, SW_HIDE) };
+        self.docs.insert(self.active + 1, Some(Doc::new(e)));
+        self.switch_to(self.active + 1);
+    }
+
+    /// Close the active tab (already saved or discarded). `true`: it was
+    /// the last one.
+    fn close_active(&mut self) -> bool {
+        self.drop_derived();
+        self.drop_view();
+        for w in self.d.windows() {
+            let _ = unsafe { DestroyWindow(w) };
+        }
+        self.d.pane = None;
+        self.docs.remove(self.active);
+        if self.docs.is_empty() {
+            return true;
+        }
+        let i = self.active.min(self.docs.len() - 1);
+        self.active = i;
+        if let Some(next) = self.docs[i].take() {
+            self.d = next;
+        }
+        self.after_switch();
+        false
+    }
+
+    /// Bring the tab with this file to the front.
+    fn select_path(&mut self, path: &Path) -> bool {
+        let same = |d: &Doc| d.path.as_deref() == Some(path);
+        if same(&self.d) {
+            return true;
+        }
+        let found = self
+            .docs
+            .iter()
+            .position(|slot| slot.as_ref().is_some_and(same));
+        match found {
+            Some(i) => {
+                self.switch_to(i);
+                true
+            }
+            None => false,
         }
     }
 }
