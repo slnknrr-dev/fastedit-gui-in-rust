@@ -17,7 +17,16 @@ window drawn with Direct2D and DirectWrite, no runtime to install.
   by modified date.
 - Light and dark theme, editor colors, title bar and border colors on
   Windows 10 and 11, the system Font dialog.
+- Tabs: Ctrl+N or Ctrl+T, Ctrl+W, Ctrl+Tab; files from the command line
+  and drag and drop open as tabs (`--disable-tabs`: one document per
+  window).
+- Paths through `\?`: files named `nul` or `con` and paths longer than
+  260 characters open and save without the registry switch.
+- Hex zones: headers, sections and tables of exe, dll, ELF, PNG and ZIP
+  files are tinted; Markdown footnotes in the preview.
 - Profiles by executable name, options and environment variables.
+- `--enable-NAME` and `--disable-NAME` switch view settings and whole
+  features on and off; the last one wins (`fast --help`).
 
 ## Editions
 
