@@ -161,7 +161,7 @@ impl Doc {
             && self.binary.is_none()
             && self.view.is_none()
             && !self.is_dirty()
-            && get_text(self.edit).is_empty()
+            && unsafe { GetWindowTextLengthW(self.edit) } <= 0
     }
 
     /// Its windows, for hiding and destroying.
@@ -1171,10 +1171,14 @@ impl App {
                 None => {}
             }
         } else {
-            let d = fast_text::decode_with(&bytes, dialogs::legacy_encoding());
-            self.d.encoding = d.encoding;
-            self.d.line_ending = d.line_ending;
-            set_text(self.d.edit, &d.text);
+            let (text, encoding, line_ending) =
+                fast_text::decode_wide(&bytes, dialogs::legacy_encoding());
+            drop(bytes);
+            self.d.encoding = encoding;
+            self.d.line_ending = line_ending;
+            // Straight from the decoder, no HSTRING copy on the way.
+            unsafe { send(self.d.edit, WM_SETTEXT, 0, text.as_ptr() as isize) };
+            drop(text);
             set_modified(self.d.edit, false);
             self.set_ro(self.s.readonly);
         }
@@ -2250,11 +2254,7 @@ impl App {
             } else {
                 self.d.bytes.clone()
             },
-            text: if self.d.binary.is_none() {
-                get_text(self.d.edit)
-            } else {
-                String::new()
-            },
+            edit: self.d.edit,
             profile: self.s.profile,
             look: self.look(),
             explicit,

@@ -1,9 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The editor's text: UTF-16 with CRLF line breaks, line index, undo and redo.
 //! Offsets are UTF-16 units, as in Win32 edit controls.
+//!
+//! The text lives in blocks of about [`TARGET`] units that end after a line
+//! break, so every line is one contiguous slice and an edit touches only
+//! its blocks: typing at the start of a 300 MB file copies a few kilobytes,
+//! not the whole text. Prefix sums over the blocks map offsets and lines.
 
 const CR: u16 = b'\r' as u16;
 const LF: u16 = b'\n' as u16;
+
+/// Preferred block size in UTF-16 units (64 KB). A block is split once it
+/// grows past twice this; a single longer line stays in one block.
+const TARGET: usize = 32 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Edit {
@@ -15,13 +24,42 @@ struct Edit {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct Buffer {
+struct Block {
     text: Vec<u16>,
-    /// Offset where each line starts; always at least one entry.
-    starts: Vec<usize>,
+    /// Local offsets where lines start. Always has 0; every other entry is
+    /// the position after an LF. The last block of the buffer also lists
+    /// its end when the text ends with LF (the empty last line).
+    starts: Vec<u32>,
+}
+
+impl Block {
+    fn new(text: Vec<u16>, last: bool) -> Block {
+        let mut starts = vec![0u32];
+        for (i, &u) in text.iter().enumerate() {
+            if u == LF && (i + 1 < text.len() || last) {
+                starts.push((i + 1) as u32);
+            }
+        }
+        Block { text, starts }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Buffer {
+    blocks: Vec<Block>,
+    /// `len_before[k]`: units before block k; one more entry for the total.
+    len_before: Vec<usize>,
+    /// `lines_before[k]`: lines that start before block k; plus the total.
+    lines_before: Vec<usize>,
     undo: Vec<Edit>,
     redo: Vec<Edit>,
     pub modified: bool,
+}
+
+impl Default for Buffer {
+    fn default() -> Buffer {
+        Buffer::new()
+    }
 }
 
 fn is_word(u: u16) -> bool {
@@ -33,12 +71,38 @@ fn is_space(u: u16) -> bool {
     u == b' ' as u16 || u == b'\t' as u16
 }
 
+/// Cut text into blocks at line breaks near TARGET units each.
+fn split(text: &[u16], last: bool) -> Vec<Block> {
+    let mut out = Vec::with_capacity(text.len() / TARGET + 1);
+    let mut from = 0;
+    while text.len() - from > 2 * TARGET {
+        // The first LF at or after TARGET units; none: the rest is one line.
+        let Some(lf) = text[from + TARGET..].iter().position(|&u| u == LF) else {
+            break;
+        };
+        let end = from + TARGET + lf + 1;
+        if end >= text.len() {
+            break;
+        }
+        out.push(Block::new(text[from..end].to_vec(), false));
+        from = end;
+    }
+    out.push(Block::new(text[from..].to_vec(), last));
+    out
+}
+
 impl Buffer {
     pub fn new() -> Buffer {
-        Buffer {
-            starts: vec![0],
-            ..Default::default()
-        }
+        let mut b = Buffer {
+            blocks: vec![Block::new(Vec::new(), true)],
+            len_before: Vec::new(),
+            lines_before: Vec::new(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            modified: false,
+        };
+        b.sums();
+        b
     }
 
     pub fn from_text(s: &str) -> Buffer {
@@ -49,78 +113,142 @@ impl Buffer {
 
     /// Replace everything; clears undo and the modified flag.
     pub fn set_text(&mut self, text: &[u16]) {
-        self.text = text.to_vec();
+        self.blocks = split(text, true);
         self.undo.clear();
         self.redo.clear();
         self.modified = false;
-        self.reindex(0);
+        self.sums();
     }
 
-    pub fn text(&self) -> &[u16] {
-        &self.text
-    }
-
-    pub fn string(&self) -> String {
-        String::from_utf16_lossy(&self.text)
+    /// Prefix sums over the blocks: a few thousand additions.
+    fn sums(&mut self) {
+        self.len_before.clear();
+        self.lines_before.clear();
+        let (mut len, mut lines) = (0, 0);
+        for b in &self.blocks {
+            self.len_before.push(len);
+            self.lines_before.push(lines);
+            len += b.text.len();
+            lines += b.starts.len();
+        }
+        self.len_before.push(len);
+        self.lines_before.push(lines);
     }
 
     pub fn len(&self) -> usize {
-        self.text.len()
+        *self.len_before.last().unwrap_or(&0)
     }
 
     pub fn is_empty(&self) -> bool {
-        self.text.is_empty()
+        self.len() == 0
     }
 
-    fn reindex(&mut self, from_line: usize) {
-        let from_line = from_line.min(self.starts.len().saturating_sub(1));
-        self.starts.truncate(from_line + 1);
-        if self.starts.is_empty() {
-            self.starts.push(0);
+    /// The whole text in order, block by block.
+    pub fn chunks(&self) -> impl Iterator<Item = &[u16]> {
+        self.blocks.iter().map(|b| b.text.as_slice())
+    }
+
+    pub fn string(&self) -> String {
+        String::from_utf16_lossy(&self.range(0, self.len()))
+    }
+
+    /// The block that holds offset `off` (an offset at a block boundary
+    /// belongs to the block that starts there) and the local offset.
+    fn block_of(&self, off: usize) -> (usize, usize) {
+        let off = off.min(self.len());
+        let n = self.blocks.len();
+        // Last k with len_before[k] <= off.
+        let k = self.len_before[..n].partition_point(|&s| s <= off) - 1;
+        // An offset at the very end belongs to the last block.
+        (k.min(n - 1), off - self.len_before[k.min(n - 1)])
+    }
+
+    fn block_of_line(&self, line: usize) -> (usize, usize) {
+        let n = self.blocks.len();
+        let line = line.min(self.line_count() - 1);
+        let k = self.lines_before[..n].partition_point(|&s| s <= line) - 1;
+        (k, line - self.lines_before[k])
+    }
+
+    /// The unit at an offset (0 past the end).
+    pub fn at(&self, off: usize) -> u16 {
+        if off >= self.len() {
+            return 0;
         }
-        let begin = self.starts[from_line];
-        for (i, &u) in self.text[begin..].iter().enumerate() {
-            if u == LF {
-                self.starts.push(begin + i + 1);
-            }
+        let (k, i) = self.block_of(off);
+        self.blocks[k].text.get(i).copied().unwrap_or(0)
+    }
+
+    /// A copy of `[a, b)`.
+    pub fn range(&self, a: usize, b: usize) -> Vec<u16> {
+        let (a, b) = (a.min(self.len()), b.min(self.len()));
+        let mut out = Vec::with_capacity(b.saturating_sub(a));
+        if a >= b {
+            return out;
         }
+        let (mut k, mut i) = self.block_of(a);
+        let mut left = b - a;
+        while left > 0 && k < self.blocks.len() {
+            let t = &self.blocks[k].text[i..];
+            let n = t.len().min(left);
+            out.extend_from_slice(&t[..n]);
+            left -= n;
+            k += 1;
+            i = 0;
+        }
+        out
     }
 
     pub fn line_count(&self) -> usize {
-        self.starts.len()
+        *self.lines_before.last().unwrap_or(&1)
     }
 
     pub fn line_of(&self, off: usize) -> usize {
-        let off = off.min(self.text.len());
-        match self.starts.binary_search(&off) {
-            Ok(l) => l,
-            Err(l) => l - 1,
-        }
+        let (k, i) = self.block_of(off);
+        let s = &self.blocks[k].starts;
+        let local = s.partition_point(|&x| x as usize <= i) - 1;
+        self.lines_before[k] + local
     }
 
     pub fn line_start(&self, line: usize) -> usize {
-        self.starts.get(line).copied().unwrap_or(self.text.len())
+        if line >= self.line_count() {
+            return self.len();
+        }
+        let (k, l) = self.block_of_line(line);
+        self.len_before[k] + self.blocks[k].starts[l] as usize
+    }
+
+    /// Local range of a line's text in its block, before CRLF or LF.
+    fn line_span(&self, line: usize) -> (usize, usize, usize) {
+        let (k, l) = self.block_of_line(line);
+        let b = &self.blocks[k];
+        let start = b.starts[l] as usize;
+        let next = b.starts.get(l + 1).map_or(b.text.len(), |&x| x as usize);
+        let mut end = next;
+        if end > start && b.text[end - 1] == LF {
+            end -= 1;
+            if end > start && b.text[end - 1] == CR {
+                end -= 1;
+            }
+        }
+        (k, start, end)
     }
 
     /// End of the line's text, before CRLF or LF.
     pub fn line_end(&self, line: usize) -> usize {
-        let next = self
-            .starts
-            .get(line + 1)
-            .copied()
-            .unwrap_or(self.text.len() + 1);
-        if next > self.text.len() {
-            return self.text.len();
+        if line >= self.line_count() {
+            return self.len();
         }
-        let mut e = next - 1; // the LF
-        if e > self.line_start(line) && self.text[e - 1] == CR {
-            e -= 1;
-        }
-        e
+        let (k, _, end) = self.line_span(line);
+        self.len_before[k] + end
     }
 
     pub fn line(&self, line: usize) -> &[u16] {
-        &self.text[self.line_start(line)..self.line_end(line)]
+        if line >= self.line_count() {
+            return &[];
+        }
+        let (k, start, end) = self.line_span(line);
+        &self.blocks[k].text[start..end]
     }
 
     /// Leading spaces and tabs of a line.
@@ -137,11 +265,11 @@ impl Buffer {
         if off == 0 {
             return 0;
         }
-        let t = &self.text;
-        let mut p = off - 1;
+        let mut p = off.min(self.len()) - 1;
         if p > 0 {
-            let crlf = t[p] == LF && t[p - 1] == CR;
-            let pair = (0xdc00..0xe000).contains(&t[p]) && (0xd800..0xdc00).contains(&t[p - 1]);
+            let (u, before) = (self.at(p), self.at(p - 1));
+            let crlf = u == LF && before == CR;
+            let pair = (0xdc00..0xe000).contains(&u) && (0xd800..0xdc00).contains(&before);
             if crlf || pair {
                 p -= 1;
             }
@@ -150,14 +278,15 @@ impl Buffer {
     }
 
     pub fn next(&self, off: usize) -> usize {
-        let t = &self.text;
-        if off >= t.len() {
-            return t.len();
+        let len = self.len();
+        if off >= len {
+            return len;
         }
         let mut p = off + 1;
-        if p < t.len()
-            && ((t[off] == CR && t[p] == LF)
-                || ((0xd800..0xdc00).contains(&t[off]) && (0xdc00..0xe000).contains(&t[p])))
+        let (u, after) = (self.at(off), self.at(p));
+        if p < len
+            && ((u == CR && after == LF)
+                || ((0xd800..0xdc00).contains(&u) && (0xdc00..0xe000).contains(&after)))
         {
             p += 1;
         }
@@ -165,13 +294,13 @@ impl Buffer {
     }
 
     pub fn word_left(&self, off: usize) -> usize {
+        let len = self.len();
         let mut p = self.prev(off);
-        let t = &self.text;
-        while p > 0 && p < t.len() && is_space(t[p]) {
+        while p > 0 && p < len && is_space(self.at(p)) {
             p = self.prev(p);
         }
-        if p < t.len() && is_word(t[p]) {
-            while p > 0 && is_word(t[p - 1]) {
+        if p < len && is_word(self.at(p)) {
+            while p > 0 && is_word(self.at(p - 1)) {
                 p -= 1;
             }
         }
@@ -179,16 +308,16 @@ impl Buffer {
     }
 
     pub fn word_right(&self, off: usize) -> usize {
-        let t = &self.text;
+        let len = self.len();
         let mut p = off;
-        if p < t.len() && is_word(t[p]) {
-            while p < t.len() && is_word(t[p]) {
+        if p < len && is_word(self.at(p)) {
+            while p < len && is_word(self.at(p)) {
                 p += 1;
             }
         } else {
             p = self.next(p);
         }
-        while p < t.len() && is_space(t[p]) {
+        while p < len && is_space(self.at(p)) {
             p += 1;
         }
         p
@@ -196,14 +325,13 @@ impl Buffer {
 
     /// The word (or run of other characters) around `off`.
     pub fn word_at(&self, off: usize) -> (usize, usize) {
-        let t = &self.text;
-        let (ls, le) = {
-            let l = self.line_of(off);
-            (self.line_start(l), self.line_end(l))
-        };
+        let l = self.line_of(off);
+        let ls = self.line_start(l);
+        let le = self.line_end(l);
         if off >= le {
             return (off, off);
         }
+        let t = self.line(l);
         let kind = |u: u16| {
             if is_word(u) {
                 0
@@ -213,16 +341,52 @@ impl Buffer {
                 2
             }
         };
-        let k = kind(t[off]);
-        let mut a = off;
-        while a > ls && kind(t[a - 1]) == k {
+        let i = off - ls;
+        let k = kind(t[i]);
+        let mut a = i;
+        while a > 0 && kind(t[a - 1]) == k {
             a -= 1;
         }
-        let mut b = off;
-        while b < le && kind(t[b]) == k {
+        let mut b = i;
+        while b < t.len() && kind(t[b]) == k {
             b += 1;
         }
-        (a, b)
+        (ls + a, ls + b)
+    }
+
+    /// Replace `[a, b)` with `ins` in the blocks; returns what was there.
+    fn splice(&mut self, a: usize, b: usize, ins: &[u16]) -> Vec<u16> {
+        let removed = self.range(a, b);
+        let (ka, la) = self.block_of(a);
+        let (kb, lb) = self.block_of(b);
+        let last = kb + 1 == self.blocks.len();
+        if ka == kb && self.blocks[ka].text.len() - (lb - la) + ins.len() <= 2 * TARGET {
+            // The common case: inside one block.
+            let blk = &mut self.blocks[ka];
+            blk.text.splice(la..lb, ins.iter().copied());
+            let text = std::mem::take(&mut blk.text);
+            *blk = Block::new(text, last);
+        } else {
+            let mut text = Vec::with_capacity(la + ins.len() + self.blocks[kb].text.len() - lb);
+            text.extend_from_slice(&self.blocks[ka].text[..la]);
+            text.extend_from_slice(ins);
+            text.extend_from_slice(&self.blocks[kb].text[lb..]);
+            let new = split(&text, last);
+            self.blocks.splice(ka..=kb, new);
+        }
+        // Emptied blocks go; the last block lists the start of an empty last
+        // line, which may have changed.
+        if self.blocks.len() > 1 {
+            self.blocks.retain(|blk| !blk.text.is_empty());
+        }
+        if self.blocks.is_empty() {
+            self.blocks.push(Block::new(Vec::new(), true));
+        }
+        let lk = self.blocks.len() - 1;
+        let text = std::mem::take(&mut self.blocks[lk].text);
+        self.blocks[lk] = Block::new(text, true);
+        self.sums();
+        removed
     }
 
     /// Replace `[a, b)` with `ins`. `typing` merges with the previous typing
@@ -239,8 +403,7 @@ impl Buffer {
         if a == b && ins.is_empty() {
             return a;
         }
-        let removed: Vec<u16> = self.text.splice(a..b, ins.iter().copied()).collect();
-        self.reindex(self.line_of(a));
+        let removed = self.splice(a, b, ins);
         self.redo.clear();
         self.modified = true;
         let word_break = ins.iter().any(|&u| !is_word(u));
@@ -276,9 +439,7 @@ impl Buffer {
     /// Returns the selection to restore.
     pub fn undo(&mut self) -> Option<(usize, usize)> {
         let e = self.undo.pop()?;
-        let end = e.at + e.inserted.len();
-        self.text.splice(e.at..end, e.removed.iter().copied());
-        self.reindex(self.line_of(e.at));
+        self.splice(e.at, e.at + e.inserted.len(), &e.removed);
         self.modified = true;
         let sel = e.sel_before;
         self.redo.push(e);
@@ -287,9 +448,7 @@ impl Buffer {
 
     pub fn redo(&mut self) -> Option<(usize, usize)> {
         let e = self.redo.pop()?;
-        let end = e.at + e.removed.len();
-        self.text.splice(e.at..end, e.inserted.iter().copied());
-        self.reindex(self.line_of(e.at));
+        self.splice(e.at, e.at + e.removed.len(), &e.inserted);
         self.modified = true;
         let caret = e.at + e.inserted.len();
         self.undo.push(e);
@@ -354,6 +513,88 @@ mod tests {
         assert_eq!(b.line_count(), 2);
         b.undo();
         assert_eq!((b.string().as_str(), b.line_count()), ("xabc", 1));
+    }
+
+    /// Lines of a plain Vec model, as the buffer must see them.
+    fn model_lines(t: &[u16]) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        let mut s = 0;
+        for (i, &u) in t.iter().enumerate() {
+            if u == LF {
+                let mut e = i;
+                if e > s && t[e - 1] == CR {
+                    e -= 1;
+                }
+                out.push((s, e));
+                s = i + 1;
+            }
+        }
+        out.push((s, t.len()));
+        out
+    }
+
+    fn check(b: &Buffer, t: &[u16]) {
+        assert_eq!(b.len(), t.len());
+        let lines = model_lines(t);
+        assert_eq!(b.line_count(), lines.len());
+        for (l, &(s, e)) in lines.iter().enumerate().step_by(97) {
+            assert_eq!(b.line_start(l), s, "start of line {l}");
+            assert_eq!(b.line_end(l), e, "end of line {l}");
+            assert_eq!(b.line(l), &t[s..e]);
+            assert_eq!(b.line_of(s), l);
+            assert_eq!(b.line_of(e), l);
+        }
+        assert_eq!(b.range(0, t.len()), t);
+    }
+
+    #[test]
+    fn random_edits_across_blocks() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut rnd = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n.max(1) as u64) as usize
+        };
+        // About five blocks of lines of different lengths.
+        let mut t: Vec<u16> = Vec::new();
+        while t.len() < 5 * TARGET {
+            let n = rnd(120);
+            t.extend(std::iter::repeat_n(b'a' as u16 + (n % 26) as u16, n));
+            t.extend_from_slice(if rnd(3) == 0 { &[LF] } else { &[CR, LF] });
+        }
+        let original = t.clone();
+        let mut b = Buffer::new();
+        b.set_text(&t);
+        check(&b, &t);
+        for step in 0..1500 {
+            let a = rnd(t.len() + 1);
+            let span = if rnd(10) == 0 {
+                rnd(3 * TARGET)
+            } else {
+                rnd(4)
+            };
+            let e = (a + span).min(t.len());
+            let ins: Vec<u16> = match rnd(5) {
+                0 => vec![CR, LF],
+                1 => vec![LF],
+                2 => Vec::new(),
+                3 => (0..rnd(2 * TARGET))
+                    .map(|i| if i % 50 == 49 { LF } else { b'x' as u16 })
+                    .collect(),
+                _ => vec![b'z' as u16; rnd(5) + 1],
+            };
+            b.replace(a, e, &ins, (a, e), false);
+            t.splice(a..e, ins.iter().copied());
+            if step % 50 == 0 {
+                check(&b, &t);
+            }
+        }
+        check(&b, &t);
+        while b.undo().is_some() {}
+        check(&b, &original);
+        while b.redo().is_some() {}
+        check(&b, &t);
     }
 
     #[test]

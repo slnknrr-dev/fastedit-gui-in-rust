@@ -17,6 +17,7 @@ use std::sync::OnceLock;
 pub use fast_core::{Mode, Profile};
 pub use fast_hex::Kind;
 use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::{GetWindowTextLengthW, GetWindowTextW};
 
 /// Notification code: the view changed something.
 pub const EN_CHANGE: u16 = 0x0300;
@@ -44,8 +45,8 @@ pub struct Doc {
     pub binary: Option<Kind>,
     /// A binary file's bytes, with unsaved hex edits.
     pub bytes: Vec<u8>,
-    /// A text document's text (CRLF line breaks).
-    pub text: String,
+    /// The editor that holds a text document; read it with [`Doc::text`].
+    pub edit: HWND,
     pub profile: Profile,
     pub look: Look,
     /// Chosen by the user (menu, option), not opened along with a file.
@@ -53,8 +54,24 @@ pub struct Doc {
 }
 
 impl Doc {
+    /// A text document's text (CRLF line breaks), empty for a binary file.
+    /// It copies the whole text: call it only when the feature needs it.
+    pub fn text(&self) -> String {
+        if self.binary.is_some() {
+            return String::new();
+        }
+        unsafe {
+            let len = GetWindowTextLengthW(self.edit).max(0) as usize;
+            let mut buf = vec![0u16; len + 1];
+            let n = GetWindowTextW(self.edit, &mut buf).max(0) as usize;
+            String::from_utf16_lossy(&buf[..n])
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.path.is_none() && self.binary.is_none() && self.text.is_empty()
+        self.path.is_none()
+            && self.binary.is_none()
+            && unsafe { GetWindowTextLengthW(self.edit) } <= 0
     }
 }
 

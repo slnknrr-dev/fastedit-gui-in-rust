@@ -316,7 +316,8 @@ impl Ed {
 
     /// Everything that depends on sizes: wrapped heights, longest line.
     fn relayout(&mut self) {
-        self.heights = vec![f32::NAN; self.lines()];
+        // ensure_tops sizes it again, only when wrapping.
+        self.heights.clear();
         self.tops.clear();
         self.max_w = 0.0;
     }
@@ -620,7 +621,7 @@ impl Ed {
 
     fn selected(&self) -> Vec<u16> {
         let (a, b) = self.sel();
-        self.b().text()[a..b].to_vec()
+        self.b().range(a, b)
     }
 
     fn copy(&self) {
@@ -1314,12 +1315,8 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
             // ---- EDIT compatibility ----
             WM_SETTEXT => {
                 let p = PCWSTR(lp.0 as *const u16);
-                let text = if p.is_null() {
-                    Vec::new()
-                } else {
-                    p.as_wide().to_vec()
-                };
-                e.set_text(&text);
+                let text: &[u16] = if p.is_null() { &[] } else { p.as_wide() };
+                e.set_text(text);
                 r(1)
             }
             WM_GETTEXTLENGTH => r(e.len() as isize),
@@ -1330,7 +1327,16 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 }
                 let n = e.len().min(max - 1);
                 let dst = lp.0 as *mut u16;
-                std::ptr::copy_nonoverlapping(e.b().text().as_ptr(), dst, n);
+                // Block by block into the caller's buffer.
+                let mut done = 0;
+                for chunk in e.b().chunks() {
+                    let k = chunk.len().min(n - done);
+                    std::ptr::copy_nonoverlapping(chunk.as_ptr(), dst.add(done), k);
+                    done += k;
+                    if done == n {
+                        break;
+                    }
+                }
                 *dst.add(n) = 0;
                 r(n as isize)
             }

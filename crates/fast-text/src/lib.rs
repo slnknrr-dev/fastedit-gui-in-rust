@@ -146,6 +146,74 @@ pub fn unencodable(text: &str, encoding: Encoding) -> usize {
         .map_or(0, |cp| codepage::encode(cp, text).1)
 }
 
+/// [`decode_with`] in the form the editor takes: UTF-16 with CRLF line
+/// breaks and a closing NUL. UTF-8 files go there in one pass, without a
+/// `String` in between.
+pub fn decode_wide(bytes: &[u8], legacy: Option<Encoding>) -> (Vec<u16>, Encoding, LineEnding) {
+    let utf8 = match bytes.strip_prefix(&[0xef, 0xbb, 0xbf]) {
+        Some(rest) => Some((rest, Encoding::Utf8Bom)),
+        None if !bytes.starts_with(&[0xff, 0xfe]) => Some((bytes, Encoding::Utf8)),
+        None => None,
+    };
+    if let Some((s, encoding)) = utf8.and_then(|(b, e)| Some((std::str::from_utf8(b).ok()?, e))) {
+        // Never more units than bytes, plus a CR per LF: no reallocation.
+        let lfs = s.bytes().filter(|&c| c == b'\n').count();
+        let mut out = Vec::with_capacity(s.len() + lfs + 1);
+        let (mut crlf, mut lf, mut prev) = (0usize, 0usize, 0u8);
+        let b = s.as_bytes();
+        let mut i = 0;
+        while i < b.len() {
+            let c = b[i];
+            if c < 0x80 {
+                // ASCII, most of a text file: one unit, nothing to decode.
+                if c == b'\n' {
+                    if prev == b'\r' {
+                        crlf += 1;
+                    } else {
+                        lf += 1;
+                        out.push(u16::from(b'\r'));
+                    }
+                }
+                out.push(u16::from(c));
+                prev = c;
+                i += 1;
+            } else {
+                // from_utf8 has checked the sequence: decode it by hand.
+                let tail = |k: usize| u32::from(b[i + k] & 0x3f);
+                let (cp, n) = if c < 0xe0 {
+                    ((u32::from(c & 0x1f) << 6) | tail(1), 2)
+                } else if c < 0xf0 {
+                    ((u32::from(c & 0x0f) << 12) | (tail(1) << 6) | tail(2), 3)
+                } else {
+                    let v =
+                        (u32::from(c & 0x07) << 18) | (tail(1) << 12) | (tail(2) << 6) | tail(3);
+                    (v, 4)
+                };
+                if cp < 0x1_0000 {
+                    out.push(cp as u16);
+                } else {
+                    let v = cp - 0x1_0000;
+                    out.push(0xd800 | (v >> 10) as u16);
+                    out.push(0xdc00 | (v & 0x3ff) as u16);
+                }
+                prev = 0;
+                i += n;
+            }
+        }
+        out.push(0);
+        let line_ending = if lf > crlf {
+            LineEnding::Lf
+        } else {
+            LineEnding::CrLf
+        };
+        return (out, encoding, line_ending);
+    }
+    let d = decode_with(bytes, legacy);
+    let mut out: Vec<u16> = d.text.encode_utf16().collect();
+    out.push(0);
+    (out, d.encoding, d.line_ending)
+}
+
 pub fn to_crlf(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + s.len() / 32);
     let mut prev = '\0';
@@ -223,6 +291,28 @@ impl Language {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decode_wide_matches_decode_with() {
+        let samples: [&[u8]; 7] = [
+            b"",
+            b"a\nb\r\nc\n",
+            b"a\r\nb\r\n",
+            b"\xef\xbb\xbfhi\n\xd0\xbf\xd1\x80\xd0\xb8",
+            b"\xff\xfeh\x00\n\x00",
+            b"caf\xe9\n",
+            b"\xf0\x9f\x98\x80\n\r\r\n",
+        ];
+        for bytes in samples {
+            let d = decode_with(bytes, Some(Encoding::Windows1252));
+            let mut want: Vec<u16> = d.text.encode_utf16().collect();
+            want.push(0);
+            assert_eq!(
+                decode_wide(bytes, Some(Encoding::Windows1252)),
+                (want, d.encoding, d.line_ending)
+            );
+        }
+    }
 
     #[test]
     fn round_trip_keeps_encoding_and_line_endings() {

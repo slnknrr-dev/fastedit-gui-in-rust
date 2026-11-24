@@ -7,7 +7,7 @@ window drawn with Direct2D and DirectWrite, no runtime to install.
   Windows-1251, Windows-1252), find and replace, go to line, printing.
 - Syntax highlighting (JavaScript/TypeScript, CSS, HTML, JSON, YAML, TOML,
   INI, nginx mime.types, Markdown), line numbers, current line, word wrap,
-  undo and redo, files of tens of megabytes.
+  undo and redo, files of hundreds of megabytes.
 - Split view (Ctrl+\) and Markdown preview (Ctrl+Shift+M) with headings,
   lists, task lists, quotes, tables, code and links.
 - Hex editor (Ctrl+Shift+H): edit, insert and delete bytes in files of any
