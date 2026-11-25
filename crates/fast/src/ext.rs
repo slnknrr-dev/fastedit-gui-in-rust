@@ -167,11 +167,20 @@ pub struct Feature {
 /// HTML instead of Markdown) → a status bar message, `Ok(None)` if cancelled.
 pub type Export = fn(HWND, &str, &str, &Path, bool) -> Result<Option<String>, String>;
 
+/// The edition's license: Help → License… and a line in Help → About.
+pub struct License {
+    /// Help → License…: show the license and let the user enter a key.
+    pub dialog: fn(HWND),
+    /// One line for Help → About, for example who the copy is licensed to.
+    pub status: fn() -> String,
+}
+
 pub struct Extensions {
     /// "Community", "Pro".
     pub edition: &'static str,
     pub features: &'static [Feature],
     pub export: Option<Export>,
+    pub license: Option<License>,
     /// Help → About: the license text and the components.
     pub about: &'static str,
     pub components: &'static str,
@@ -181,6 +190,7 @@ pub const COMMUNITY: Extensions = Extensions {
     edition: "Community",
     features: &[],
     export: None,
+    license: None,
     about: "Text and hex editor for Windows.\n© 2026 Yury Slinkin\n\n\
             This program is free software: you can redistribute it and modify it under the terms \
             of the GNU Affero General Public License, version 3 or any later version. \

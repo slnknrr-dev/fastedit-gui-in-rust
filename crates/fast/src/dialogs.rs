@@ -160,7 +160,10 @@ pub const ABOUT_COMMAND_LINE: i32 = 1001;
 /// Returns `true` when the user asked for the Command Line window.
 pub fn about(owner: HWND, info: &AboutInfo) -> bool {
     let e = crate::ext::get();
-    let content = e.about;
+    let content = match &e.license {
+        Some(l) => format!("{}\n\n{}", e.about, (l.status)()),
+        None => e.about.to_string(),
+    };
     let mut details = format!(
         "Components\n{}\n\n\
          This window\n\
@@ -183,7 +186,7 @@ pub fn about(owner: HWND, info: &AboutInfo) -> bool {
         owner,
         title: "About fast",
         instruction: &format!("fast {} {}", edition(), fast_core::VERSION),
-        content,
+        content: &content,
         expanded: Some(&details),
         footer: Some("Full license texts: LICENSES folder of the source code."),
         buttons: &[(ABOUT_COMMAND_LINE, "Command line…")],

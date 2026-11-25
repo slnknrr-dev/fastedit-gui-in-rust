@@ -606,7 +606,7 @@ fn build_menu() -> (HMENU, HMENU, HMENU) {
         } else {
             "&License..."
         },
-        false,
+        ext::get().license.is_some(),
     );
     sep(hm);
     item(hm, id::ABOUT, "&About fast", true);
@@ -1817,6 +1817,11 @@ fn on_command(hwnd: HWND, cmd: u16) {
                 });
             }
             id::COMMAND_LINE => command_line(hwnd),
+            id::LICENSE => {
+                if let Some(l) = &ext::get().license {
+                    (l.dialog)(hwnd);
+                }
+            }
             id::ABOUT => {
                 if let Some(info) = with(|a| a.about_info()) {
                     if dialogs::about(hwnd, &info) {
