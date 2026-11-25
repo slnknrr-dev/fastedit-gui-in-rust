@@ -169,6 +169,10 @@ struct Ed {
     /// Wrap mode: height of each line (NaN: not measured yet).
     heights: Vec<f32>,
     tops: Vec<f32>,
+    /// Wrap mode: tops are stale from this line on (usize::MAX: none).
+    tops_from: usize,
+    /// Layouts of lines painted lately (see `line_layout`).
+    layouts: RefCell<std::collections::HashMap<usize, IDWriteTextLayout>>,
     /// Highlighter state at the start of each line, valid for this prefix.
     states: Vec<u8>,
     max_w: f32,
@@ -305,55 +309,137 @@ impl Ed {
         Some(l)
     }
 
+    /// The layout of a line, kept until the text, font or width changes:
+    /// repaints for the caret, selection or scrolling reuse it.
     fn line_layout(&self, line: usize) -> Option<IDWriteTextLayout> {
+        if let Some(l) = self.layouts.borrow().get(&line) {
+            return Some(l.clone());
+        }
         let w = if self.wrap {
             self.wrap_width()
         } else {
             f32::MAX
         };
-        self.layout_of(self.b().line(line), w)
+        let l = self.layout_of(self.b().line(line), w)?;
+        let mut cache = self.layouts.borrow_mut();
+        if cache.len() >= 1024 {
+            cache.clear();
+        }
+        cache.insert(line, l.clone());
+        Some(l)
     }
 
     /// Everything that depends on sizes: wrapped heights, longest line.
     fn relayout(&mut self) {
+        self.layouts.get_mut().clear();
         // ensure_tops sizes it again, only when wrapping.
         self.heights.clear();
         self.tops.clear();
         self.max_w = 0.0;
     }
 
+    /// Wrapped height of a line from its length alone: no layout. Lines on
+    /// screen get measured (`measure_visible`); the rest keep the estimate.
+    fn estimate(&self, len: usize) -> f32 {
+        let rows = (len as f32 * self.char_w / self.wrap_width())
+            .ceil()
+            .max(1.0);
+        rows * self.line_h
+    }
+
+    /// Wrap mode: heights of all lines and their tops. A height is either
+    /// measured or an estimate, stored negative. Tops are rebuilt from the
+    /// first line whose height changed (`tops_from`).
     fn ensure_tops(&mut self) {
         if !self.wrap {
             return;
         }
         let n = self.lines();
         if self.heights.len() != n {
-            self.heights = vec![f32::NAN; n];
-        }
-        let mut changed = self.tops.len() != n + 1;
-        for l in 0..n {
-            if self.heights[l].is_nan() {
-                let h = self
-                    .line_layout(l)
-                    .map(|lay| {
-                        let mut m = DWRITE_TEXT_METRICS::default();
-                        let _ = unsafe { lay.GetMetrics(&mut m) };
-                        m.height
-                    })
-                    .unwrap_or(self.line_h);
-                self.heights[l] = h.max(self.line_h);
-                changed = true;
-            }
-        }
-        if changed {
+            // Everything new (relayout, new text): estimates from lengths.
+            let lens: Vec<usize> = self.b().line_lens().collect();
+            self.heights = lens.into_iter().map(|len| -self.estimate(len)).collect();
             self.tops.clear();
-            let mut y = 0.0;
-            for &h in &self.heights {
-                self.tops.push(y);
-                y += h;
-            }
-            self.tops.push(y);
         }
+        let mut from = self.tops_from;
+        if self.tops.len() != n + 1 {
+            self.tops = vec![0.0; n + 1];
+            from = 0;
+        }
+        if from <= n {
+            // From the line before, not from tops[from]: that one may be stale.
+            let mut y = match from {
+                0 => 0.0,
+                f => self.tops[f - 1] + self.heights[f - 1].abs(),
+            };
+            for l in from..n {
+                self.tops[l] = y;
+                y += self.heights[l].abs();
+            }
+            self.tops[n] = y;
+        }
+        self.tops_from = usize::MAX;
+    }
+
+    /// Wrap mode: the real height of line `l` in place of its estimate.
+    /// Marks the tops below as stale; `ensure_tops` brings them up to date.
+    fn measure(&mut self, l: usize) {
+        if self.heights.get(l).is_none_or(|&h| h >= 0.0) {
+            return;
+        }
+        let h = self
+            .line_layout(l)
+            .map(|lay| {
+                let mut m = DWRITE_TEXT_METRICS::default();
+                let _ = unsafe { lay.GetMetrics(&mut m) };
+                m.height
+            })
+            .unwrap_or(self.line_h)
+            .max(self.line_h);
+        if h != -self.heights[l] {
+            self.tops_from = self.tops_from.min(l);
+        }
+        self.heights[l] = h;
+    }
+
+    /// Wrap mode, before painting: the lines on screen get their real
+    /// heights instead of estimates. Lines above keep theirs, so the first
+    /// line on screen stays where it is.
+    fn measure_visible(&mut self) {
+        if !self.wrap {
+            return;
+        }
+        let first = self.line_at_y(self.scroll_y);
+        let n = self.lines();
+        let bottom = self.scroll_y + self.view_h;
+        let mut y = self.tops[first];
+        let mut l = first;
+        while l < n && y < bottom {
+            self.measure(l);
+            y += self.heights[l];
+            l += 1;
+        }
+        self.ensure_tops();
+    }
+
+    /// Wrap mode, before scrolling to the caret: its line and a screen of
+    /// lines above it get real heights, so it lands where it is aimed.
+    fn measure_around_caret(&mut self) {
+        if !self.wrap {
+            return;
+        }
+        self.ensure_tops();
+        let mut l = self.b().line_of(self.caret);
+        let mut acc = 0.0;
+        loop {
+            self.measure(l);
+            acc += self.heights[l];
+            if acc >= self.view_h || l == 0 {
+                break;
+            }
+            l -= 1;
+        }
+        self.ensure_tops();
     }
 
     fn top(&mut self, line: usize) -> f32 {
@@ -394,13 +480,38 @@ impl Ed {
 
     /// The edited lines changed: forget what was measured from `line` on.
     fn touched(&mut self, line: usize, old_lines: usize, new_lines: usize) {
+        // Cached layouts: drop the edited lines, move the ones below.
+        let cache = std::mem::take(self.layouts.get_mut());
+        *self.layouts.get_mut() = cache
+            .into_iter()
+            .filter_map(|(l, lay)| {
+                if l < line {
+                    Some((l, lay))
+                } else if l >= line + old_lines {
+                    Some((l + new_lines - old_lines, lay))
+                } else {
+                    None
+                }
+            })
+            .collect();
         self.states.truncate(line + 1);
         if self.wrap && self.heights.len() >= line + old_lines {
-            self.heights.splice(
-                line..line + old_lines,
-                std::iter::repeat_n(f32::NAN, new_lines),
-            );
-            self.tops.clear();
+            // Estimates for the new lines; paint measures them if visible.
+            let est: Vec<f32> = (line..line + new_lines)
+                .map(|l| {
+                    let b = self.b();
+                    -self.estimate(b.line_end(l) - b.line_start(l))
+                })
+                .collect();
+            self.heights.splice(line..line + old_lines, est);
+            if self.tops.len() >= line + old_lines {
+                self.tops
+                    .splice(line..line + old_lines, std::iter::repeat_n(0.0, new_lines));
+            }
+            self.tops_from = self.tops_from.min(line);
+        } else if !self.wrap {
+            // Nothing measured per line: only the longest line may change.
+            self.max_w = 0.0;
         } else {
             self.relayout();
         }
@@ -504,6 +615,7 @@ impl Ed {
     }
 
     fn ensure_visible(&mut self) {
+        self.measure_around_caret();
         let (x, y, h) = self.pos_of(self.caret);
         let mut sy = self.scroll_y;
         if y < sy {
@@ -560,6 +672,11 @@ impl Ed {
 
     fn set_text(&mut self, text: &[u16]) {
         self.bm().set_text(text);
+        self.after_set();
+    }
+
+    /// A whole new text is in the buffer: caret, scroll and layout from the top.
+    fn after_set(&mut self) {
         self.changed(0, 0, 0, true);
         self.caret = 0;
         self.anchor = 0;
@@ -873,6 +990,7 @@ impl Ed {
         if self.format.is_none() || self.make_res().is_none() {
             return;
         }
+        self.measure_visible();
         let res = self.res.take().unwrap();
         let rt = &res.rt;
         let (sa, sb) = self.sel();
@@ -953,6 +1071,21 @@ impl Ed {
                     if self.highlight && self.lang != Language::Plain {
                         let st = self.state_at(l);
                         let (spans, _) = highlight::line(self.lang, self.b().line(l), st);
+                        // The layout may be cached from before an edit that
+                        // changed this line's colors: start from plain text.
+                        let all = DWRITE_TEXT_RANGE {
+                            startPosition: 0,
+                            length: u32::MAX,
+                        };
+                        let _ = lay.SetDrawingEffect(None::<&windows::core::IUnknown>, all);
+                        let _ = lay.SetFontWeight(
+                            if self.font.bold {
+                                DWRITE_FONT_WEIGHT_BOLD
+                            } else {
+                                DWRITE_FONT_WEIGHT_NORMAL
+                            },
+                            all,
+                        );
                         for sp in spans {
                             let range = DWRITE_TEXT_RANGE {
                                 startPosition: sp.start as u32,
@@ -1527,6 +1660,8 @@ pub fn create_view(parent: HWND, look: Look, share: Option<HWND>) -> HWND {
             readonly: false,
             heights: Vec::new(),
             tops: Vec::new(),
+            tops_from: usize::MAX,
+            layouts: RefCell::default(),
             states: Vec::new(),
             max_w: 0.0,
             caret_on: true,
@@ -1574,6 +1709,15 @@ pub fn visible_lines(hwnd: HWND) -> Vec<(usize, f32)> {
         l += 1;
     }
     out
+}
+
+/// Like WM_SETTEXT, with a buffer built elsewhere (for example decoded
+/// straight from a file): no copy of the text on the way.
+pub fn set_buffer(hwnd: HWND, buf: Buffer) {
+    if let Some(e) = state(hwnd) {
+        *e.bm() = buf;
+        e.after_set();
+    }
 }
 
 pub fn set_look(hwnd: HWND, look: Look) {

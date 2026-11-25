@@ -3,6 +3,8 @@
 
 use std::path::Path;
 
+use buffer::{Buffer, Piece};
+
 pub mod buffer;
 pub mod codepage;
 pub mod highlight;
@@ -146,72 +148,143 @@ pub fn unencodable(text: &str, encoding: Encoding) -> usize {
         .map_or(0, |cp| codepage::encode(cp, text).1)
 }
 
-/// [`decode_with`] in the form the editor takes: UTF-16 with CRLF line
-/// breaks and a closing NUL. UTF-8 files go there in one pass, without a
-/// `String` in between.
-pub fn decode_wide(bytes: &[u8], legacy: Option<Encoding>) -> (Vec<u16>, Encoding, LineEnding) {
+/// [`decode_with`] straight into the editor's buffer: UTF-16 with CRLF line
+/// breaks. A UTF-8 file is cut into pieces after line breaks (a UTF-8
+/// sequence never holds the byte `\n`), and each piece is checked and
+/// decoded on its own, on several threads for a large file, into its own
+/// block: no `String` and no whole-file UTF-16 copy on the way.
+pub fn decode_buffer(bytes: &[u8], legacy: Option<Encoding>) -> (Buffer, Encoding, LineEnding) {
     let utf8 = match bytes.strip_prefix(&[0xef, 0xbb, 0xbf]) {
         Some(rest) => Some((rest, Encoding::Utf8Bom)),
         None if !bytes.starts_with(&[0xff, 0xfe]) => Some((bytes, Encoding::Utf8)),
         None => None,
     };
-    if let Some((s, encoding)) = utf8.and_then(|(b, e)| Some((std::str::from_utf8(b).ok()?, e))) {
-        // Never more units than bytes, plus a CR per LF: no reallocation.
-        let lfs = s.bytes().filter(|&c| c == b'\n').count();
-        let mut out = Vec::with_capacity(s.len() + lfs + 1);
-        let (mut crlf, mut lf, mut prev) = (0usize, 0usize, 0u8);
-        let b = s.as_bytes();
-        let mut i = 0;
-        while i < b.len() {
-            let c = b[i];
-            if c < 0x80 {
-                // ASCII, most of a text file: one unit, nothing to decode.
-                if c == b'\n' {
-                    if prev == b'\r' {
-                        crlf += 1;
-                    } else {
-                        lf += 1;
-                        out.push(u16::from(b'\r'));
-                    }
-                }
-                out.push(u16::from(c));
-                prev = c;
-                i += 1;
-            } else {
-                // from_utf8 has checked the sequence: decode it by hand.
-                let tail = |k: usize| u32::from(b[i + k] & 0x3f);
-                let (cp, n) = if c < 0xe0 {
-                    ((u32::from(c & 0x1f) << 6) | tail(1), 2)
-                } else if c < 0xf0 {
-                    ((u32::from(c & 0x0f) << 12) | (tail(1) << 6) | tail(2), 3)
-                } else {
-                    let v =
-                        (u32::from(c & 0x07) << 18) | (tail(1) << 12) | (tail(2) << 6) | tail(3);
-                    (v, 4)
-                };
-                if cp < 0x1_0000 {
-                    out.push(cp as u16);
-                } else {
-                    let v = cp - 0x1_0000;
-                    out.push(0xd800 | (v >> 10) as u16);
-                    out.push(0xdc00 | (v & 0x3ff) as u16);
-                }
-                prev = 0;
-                i += n;
-            }
-        }
-        out.push(0);
+    if let Some((b, encoding)) = utf8
+        && let Some((pieces, crlf, lf)) = utf8_pieces(b)
+    {
         let line_ending = if lf > crlf {
             LineEnding::Lf
         } else {
             LineEnding::CrLf
         };
-        return (out, encoding, line_ending);
+        return (Buffer::from_pieces(pieces), encoding, line_ending);
     }
     let d = decode_with(bytes, legacy);
-    let mut out: Vec<u16> = d.text.encode_utf16().collect();
-    out.push(0);
-    (out, d.encoding, d.line_ending)
+    let mut buf = Buffer::new();
+    buf.set_text(&d.text.encode_utf16().collect::<Vec<_>>());
+    (buf, d.encoding, d.line_ending)
+}
+
+/// Piece size in bytes, about one block of the buffer.
+const PIECE: usize = 32 * 1024;
+
+/// Valid UTF-8 as pieces of UTF-16 with CRLF, and the CRLF and lone LF
+/// counts; None if any piece is not valid UTF-8.
+fn utf8_pieces(b: &[u8]) -> Option<(Vec<Piece>, usize, usize)> {
+    // Cut after the first LF at or past every PIECE bytes.
+    let mut cuts = vec![0];
+    let mut from = 0;
+    while from + PIECE < b.len() {
+        match b[from + PIECE..].iter().position(|&c| c == b'\n') {
+            Some(i) => {
+                from += PIECE + i + 1;
+                cuts.push(from);
+            }
+            None => break,
+        }
+    }
+    if *cuts.last().unwrap_or(&0) < b.len() {
+        cuts.push(b.len());
+    }
+    let spans: Vec<(usize, usize)> = cuts.windows(2).map(|w| (w[0], w[1])).collect();
+    let decode_all = |spans: &[(usize, usize)]| -> Option<(Vec<Piece>, usize, usize)> {
+        let (mut crlf, mut lf) = (0, 0);
+        let mut out = Vec::with_capacity(spans.len());
+        for &(a, z) in spans {
+            let (text, c, l) = utf8_piece(&b[a..z])?;
+            crlf += c;
+            lf += l;
+            out.push(Piece::new(text));
+        }
+        Some((out, crlf, lf))
+    };
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(8);
+    if threads < 2 || b.len() < 4 * 1024 * 1024 {
+        return decode_all(&spans);
+    }
+    let per = spans.len().div_ceil(threads).max(1);
+    let parts: Vec<Option<(Vec<Piece>, usize, usize)>> = std::thread::scope(|s| {
+        let handles: Vec<_> = spans
+            .chunks(per)
+            .map(|group| s.spawn(move || decode_all(group)))
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().ok().flatten())
+            .collect()
+    });
+    let (mut pieces, mut crlf, mut lf) = (Vec::with_capacity(spans.len()), 0, 0);
+    for part in parts {
+        let (p, c, l) = part?;
+        pieces.extend(p);
+        crlf += c;
+        lf += l;
+    }
+    Some((pieces, crlf, lf))
+}
+
+/// One piece of UTF-8 to UTF-16 with CRLF; the CRLF and lone LF counts.
+fn utf8_piece(b: &[u8]) -> Option<(Vec<u16>, usize, usize)> {
+    std::str::from_utf8(b).ok()?;
+    // The exact size, at most a CR too many: a unit per character (lead
+    // byte), two for a 4-byte sequence, one more per LF.
+    let units: usize = b
+        .iter()
+        .map(|&c| usize::from(c & 0xc0 != 0x80) + usize::from(c >= 0xf0) + usize::from(c == b'\n'))
+        .sum();
+    let mut out = Vec::with_capacity(units);
+    let (mut crlf, mut lf, mut prev) = (0usize, 0usize, 0u8);
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c < 0x80 {
+            // ASCII, most of a text file: one unit, nothing to decode.
+            if c == b'\n' {
+                if prev == b'\r' {
+                    crlf += 1;
+                } else {
+                    lf += 1;
+                    out.push(u16::from(b'\r'));
+                }
+            }
+            out.push(u16::from(c));
+            prev = c;
+            i += 1;
+        } else {
+            // from_utf8 has checked the sequence: decode it by hand.
+            let tail = |k: usize| u32::from(b[i + k] & 0x3f);
+            let (cp, n) = if c < 0xe0 {
+                ((u32::from(c & 0x1f) << 6) | tail(1), 2)
+            } else if c < 0xf0 {
+                ((u32::from(c & 0x0f) << 12) | (tail(1) << 6) | tail(2), 3)
+            } else {
+                let v = (u32::from(c & 0x07) << 18) | (tail(1) << 12) | (tail(2) << 6) | tail(3);
+                (v, 4)
+            };
+            if cp < 0x1_0000 {
+                out.push(cp as u16);
+            } else {
+                let v = cp - 0x1_0000;
+                out.push(0xd800 | (v >> 10) as u16);
+                out.push(0xdc00 | (v & 0x3ff) as u16);
+            }
+            prev = 0;
+            i += n;
+        }
+    }
+    Some((out, crlf, lf))
 }
 
 pub fn to_crlf(s: &str) -> String {
@@ -293,8 +366,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn decode_wide_matches_decode_with() {
-        let samples: [&[u8]; 7] = [
+    fn decode_buffer_matches_decode_with() {
+        // Long enough to be cut into many blocks, some cuts right at the end.
+        let mut big = Vec::new();
+        for i in 0..40_000 {
+            big.extend_from_slice(format!("line {i} строка\n").as_bytes());
+        }
+        let mut exact = vec![b'x'; buffer::TARGET - 2];
+        exact.extend_from_slice(b"\r\n");
+        // Over 4 MB: decoded on several threads.
+        let huge = big.repeat(6);
+        let samples: [&[u8]; 10] = [
             b"",
             b"a\nb\r\nc\n",
             b"a\r\nb\r\n",
@@ -302,15 +384,21 @@ mod tests {
             b"\xff\xfeh\x00\n\x00",
             b"caf\xe9\n",
             b"\xf0\x9f\x98\x80\n\r\r\n",
+            &big,
+            &exact,
+            &huge,
         ];
         for bytes in samples {
             let d = decode_with(bytes, Some(Encoding::Windows1252));
-            let mut want: Vec<u16> = d.text.encode_utf16().collect();
-            want.push(0);
-            assert_eq!(
-                decode_wide(bytes, Some(Encoding::Windows1252)),
-                (want, d.encoding, d.line_ending)
-            );
+            let want = Buffer::from_text(&d.text);
+            let (got, enc, le) = decode_buffer(bytes, Some(Encoding::Windows1252));
+            assert_eq!((enc, le), (d.encoding, d.line_ending));
+            assert_eq!(got.range(0, got.len()), want.range(0, want.len()));
+            assert_eq!(got.line_count(), want.line_count());
+            for l in 0..want.line_count() {
+                assert_eq!(got.line_start(l), want.line_start(l));
+                assert_eq!(got.line(l), want.line(l));
+            }
         }
     }
 

@@ -12,7 +12,7 @@ const LF: u16 = b'\n' as u16;
 
 /// Preferred block size in UTF-16 units (64 KB). A block is split once it
 /// grows past twice this; a single longer line stays in one block.
-const TARGET: usize = 32 * 1024;
+pub(crate) const TARGET: usize = 32 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Edit {
@@ -91,6 +91,17 @@ fn split(text: &[u16], last: bool) -> Vec<Block> {
     out
 }
 
+/// A run of text that ends after a line break (or is the end of the text),
+/// ready to be a block. Decoders make them, on several threads if they
+/// like, and [`Buffer::from_pieces`] puts them together without copying.
+pub struct Piece(Block);
+
+impl Piece {
+    pub fn new(text: Vec<u16>) -> Piece {
+        Piece(Block::new(text, false))
+    }
+}
+
 impl Buffer {
     pub fn new() -> Buffer {
         let mut b = Buffer {
@@ -108,6 +119,34 @@ impl Buffer {
     pub fn from_text(s: &str) -> Buffer {
         let mut b = Buffer::new();
         b.set_text(&s.encode_utf16().collect::<Vec<_>>());
+        b
+    }
+
+    /// The text of `pieces` in order; each but the last ends after an LF.
+    pub fn from_pieces(pieces: Vec<Piece>) -> Buffer {
+        let mut blocks: Vec<Block> = pieces
+            .into_iter()
+            .map(|p| p.0)
+            .filter(|b| !b.text.is_empty())
+            .collect();
+        match blocks.last_mut() {
+            Some(last) => {
+                // The last block lists its end when the text ends with LF.
+                if last.text.last() == Some(&LF) {
+                    last.starts.push(last.text.len() as u32);
+                }
+            }
+            None => blocks.push(Block::new(Vec::new(), true)),
+        }
+        let mut b = Buffer {
+            blocks,
+            len_before: Vec::new(),
+            lines_before: Vec::new(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            modified: false,
+        };
+        b.sums();
         b
     }
 
@@ -201,6 +240,18 @@ impl Buffer {
 
     pub fn line_count(&self) -> usize {
         *self.lines_before.last().unwrap_or(&1)
+    }
+
+    /// Length of every line in order, line break included: one pass over
+    /// the blocks, no lookup per line.
+    pub fn line_lens(&self) -> impl Iterator<Item = usize> + '_ {
+        self.blocks.iter().flat_map(|b| {
+            let end = b.text.len() as u32;
+            b.starts
+                .iter()
+                .enumerate()
+                .map(move |(i, &s)| (b.starts.get(i + 1).copied().unwrap_or(end) - s) as usize)
+        })
     }
 
     pub fn line_of(&self, off: usize) -> usize {
@@ -545,6 +596,13 @@ mod tests {
             assert_eq!(b.line_of(e), l);
         }
         assert_eq!(b.range(0, t.len()), t);
+        // Line lengths with the break: from one start to the next.
+        let lens: Vec<usize> = b.line_lens().collect();
+        assert_eq!(lens.len(), lines.len());
+        for (l, &(s, _)) in lines.iter().enumerate() {
+            let next = lines.get(l + 1).map_or(t.len(), |&(n, _)| n);
+            assert_eq!(lens[l], next - s, "length of line {l}");
+        }
     }
 
     #[test]

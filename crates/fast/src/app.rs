@@ -1171,14 +1171,13 @@ impl App {
                 None => {}
             }
         } else {
-            let (text, encoding, line_ending) =
-                fast_text::decode_wide(&bytes, dialogs::legacy_encoding());
+            // Decoded straight into the editor's blocks: no whole-text copy.
+            let (buf, encoding, line_ending) =
+                fast_text::decode_buffer(&bytes, dialogs::legacy_encoding());
             drop(bytes);
             self.d.encoding = encoding;
             self.d.line_ending = line_ending;
-            // Straight from the decoder, no HSTRING copy on the way.
-            unsafe { send(self.d.edit, WM_SETTEXT, 0, text.as_ptr() as isize) };
-            drop(text);
+            editor::set_buffer(self.d.edit, buf);
             set_modified(self.d.edit, false);
             self.set_ro(self.s.readonly);
         }
