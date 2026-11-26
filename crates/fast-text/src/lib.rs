@@ -6,6 +6,7 @@ use std::path::Path;
 use buffer::{Buffer, Piece};
 
 pub mod buffer;
+pub mod check;
 mod code;
 pub mod codepage;
 pub mod highlight;
