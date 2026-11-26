@@ -6,6 +6,7 @@ use std::path::Path;
 use buffer::{Buffer, Piece};
 
 pub mod buffer;
+mod code;
 pub mod codepage;
 pub mod highlight;
 pub mod markdown;
@@ -301,29 +302,75 @@ pub fn to_crlf(s: &str) -> String {
 }
 
 /// Languages the highlighter knows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Language {
     Plain,
     JavaScript,
+    TypeScript,
     Css,
     Html,
+    Xml,
     Json,
     Yaml,
     Toml,
     Ini,
     MimeTypes,
     Markdown,
+    C,
+    Cpp,
+    Rust,
+    Go,
+    Zig,
+    Makefile,
+    Shell,
+    PowerShell,
+    Batch,
+    Ignore,
 }
 
 impl Language {
+    /// Every language, for lists and for guessing.
+    pub const ALL: [Language; 22] = [
+        Language::Plain,
+        Language::JavaScript,
+        Language::TypeScript,
+        Language::Css,
+        Language::Html,
+        Language::Xml,
+        Language::Json,
+        Language::Yaml,
+        Language::Toml,
+        Language::Ini,
+        Language::MimeTypes,
+        Language::Markdown,
+        Language::C,
+        Language::Cpp,
+        Language::Rust,
+        Language::Go,
+        Language::Zig,
+        Language::Makefile,
+        Language::Shell,
+        Language::PowerShell,
+        Language::Batch,
+        Language::Ignore,
+    ];
+
     pub fn from_path(path: &Path) -> Language {
         let name = path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        if name == "mime.types" {
-            return Language::MimeTypes;
+        match name.as_str() {
+            "mime.types" => return Language::MimeTypes,
+            "makefile" | "gnumakefile" | "bsdmakefile" => return Language::Makefile,
+            ".gitignore" | ".npmignore" | ".dockerignore" | ".prettierignore" | ".eslintignore"
+            | ".hgignore" | ".vscodeignore" | ".ignore" => return Language::Ignore,
+            ".bashrc" | ".bash_profile" | ".profile" | ".zshrc" | ".bash_logout" | "pkgbuild" => {
+                return Language::Shell;
+            }
+            ".gitconfig" | ".editorconfig" | ".npmrc" => return Language::Ini,
+            _ => {}
         }
         match path
             .extension()
@@ -331,33 +378,154 @@ impl Language {
             .map(|e| e.to_ascii_lowercase())
             .as_deref()
         {
-            Some("js" | "mjs" | "cjs" | "ts" | "mts" | "cts" | "jsx" | "tsx") => {
-                Language::JavaScript
-            }
+            Some("js" | "mjs" | "cjs" | "jsx") => Language::JavaScript,
+            Some("ts" | "mts" | "cts" | "tsx") => Language::TypeScript,
             Some("css") => Language::Css,
-            Some("html" | "htm") => Language::Html,
-            Some("json") => Language::Json,
+            Some("html" | "htm" | "xhtml") => Language::Html,
+            Some(
+                "xml" | "svg" | "xsd" | "xsl" | "xslt" | "plist" | "csproj" | "vcxproj" | "fsproj"
+                | "vbproj" | "props" | "targets" | "resx" | "manifest" | "nuspec" | "wxs" | "rss"
+                | "atom" | "xaml",
+            ) => Language::Xml,
+            Some("json" | "jsonc" | "json5" | "webmanifest") => Language::Json,
             Some("yaml" | "yml") => Language::Yaml,
             Some("toml") => Language::Toml,
-            Some("ini" | "cfg" | "conf") => Language::Ini,
+            Some("ini" | "cfg" | "conf" | "inf" | "reg") => Language::Ini,
             Some("md" | "markdown") => Language::Markdown,
+            Some("c" | "h") => Language::C,
+            Some(
+                "cpp" | "cc" | "cxx" | "c++" | "hpp" | "hh" | "hxx" | "h++" | "ipp" | "tpp" | "inl"
+                | "ixx" | "cppm" | "mpp",
+            ) => Language::Cpp,
+            Some("rs") => Language::Rust,
+            Some("go") => Language::Go,
+            Some("zig" | "zon") => Language::Zig,
+            Some("mk" | "mak") => Language::Makefile,
+            Some("sh" | "bash" | "zsh" | "ksh" | "dash" | "ash") => Language::Shell,
+            Some("ps1" | "psm1" | "psd1") => Language::PowerShell,
+            Some("bat" | "cmd") => Language::Batch,
             _ => Language::Plain,
         }
     }
 
+    /// From the file name, then from the first bytes for a name that says
+    /// nothing (a script without an extension).
+    pub fn detect(path: &Path, head: &[u8]) -> Language {
+        match Language::from_path(path) {
+            Language::Plain => {
+                let first = head.split(|&b| b == b'\n').next().unwrap_or(&[]);
+                Language::from_first_line(&String::from_utf8_lossy(first))
+                    .unwrap_or(Language::Plain)
+            }
+            l => l,
+        }
+    }
+
+    /// From the first line: a shebang (`#!/bin/sh`), an XML declaration.
+    pub fn from_first_line(line: &str) -> Option<Language> {
+        let l = line.trim_start_matches('\u{feff}').trim();
+        if let Some(cmd) = l.strip_prefix("#!") {
+            let mut words = cmd.split_whitespace();
+            let mut prog = words.next()?.rsplit('/').next()?;
+            if prog == "env" {
+                prog = words.find(|w| !w.starts_with('-'))?;
+            }
+            return match prog {
+                "sh" | "bash" | "zsh" | "ksh" | "dash" | "ash" => Some(Language::Shell),
+                "pwsh" | "powershell" => Some(Language::PowerShell),
+                "node" | "deno" | "bun" => Some(Language::JavaScript),
+                "make" => Some(Language::Makefile),
+                _ => None,
+            };
+        }
+        if l.starts_with("<?xml") {
+            return Some(Language::Xml);
+        }
+        let lower = l.to_ascii_lowercase();
+        if lower.starts_with("<!doctype html") || lower.starts_with("<html") {
+            return Some(Language::Html);
+        }
+        None
+    }
+
+    /// The language's name for the user and for `--as`.
     pub fn label(self) -> &'static str {
         match self {
             Language::Plain => "Plain text",
             Language::JavaScript => "JavaScript",
+            Language::TypeScript => "TypeScript",
             Language::Css => "CSS",
             Language::Html => "HTML",
+            Language::Xml => "XML",
             Language::Json => "JSON",
             Language::Yaml => "YAML",
             Language::Toml => "TOML",
             Language::Ini => "INI",
             Language::MimeTypes => "mime.types",
             Language::Markdown => "Markdown",
+            Language::C => "C",
+            Language::Cpp => "C++",
+            Language::Rust => "Rust",
+            Language::Go => "Go",
+            Language::Zig => "Zig",
+            Language::Makefile => "Makefile",
+            Language::Shell => "Shell",
+            Language::PowerShell => "PowerShell",
+            Language::Batch => "Batch",
+            Language::Ignore => "Ignore file",
         }
+    }
+
+    /// A short name for the command line: `js`, `cpp`, `ps1`.
+    pub fn id(self) -> &'static str {
+        match self {
+            Language::Plain => "text",
+            Language::JavaScript => "js",
+            Language::TypeScript => "ts",
+            Language::Css => "css",
+            Language::Html => "html",
+            Language::Xml => "xml",
+            Language::Json => "json",
+            Language::Yaml => "yaml",
+            Language::Toml => "toml",
+            Language::Ini => "ini",
+            Language::MimeTypes => "mime.types",
+            Language::Markdown => "md",
+            Language::C => "c",
+            Language::Cpp => "cpp",
+            Language::Rust => "rust",
+            Language::Go => "go",
+            Language::Zig => "zig",
+            Language::Makefile => "make",
+            Language::Shell => "sh",
+            Language::PowerShell => "ps1",
+            Language::Batch => "bat",
+            Language::Ignore => "ignore",
+        }
+    }
+
+    /// By [`Language::id`], label or a usual extension, any case.
+    pub fn from_name(name: &str) -> Option<Language> {
+        let n = name.trim().to_ascii_lowercase();
+        Language::ALL
+            .into_iter()
+            .find(|l| l.id() == n || l.label().to_ascii_lowercase() == n)
+            .or_else(|| match Language::from_path(Path::new(&format!("x.{n}"))) {
+                Language::Plain => None,
+                l => Some(l),
+            })
+            .or_else(|| match n.as_str() {
+                "javascript" => Some(Language::JavaScript),
+                "typescript" => Some(Language::TypeScript),
+                "golang" => Some(Language::Go),
+                "makefile" => Some(Language::Makefile),
+                "shell" | "bash" => Some(Language::Shell),
+                "powershell" | "pwsh" => Some(Language::PowerShell),
+                "batch" | "cmd" => Some(Language::Batch),
+                "gitignore" | "npmignore" => Some(Language::Ignore),
+                "plain" | "txt" => Some(Language::Plain),
+                _ => None,
+            })
     }
 }
 

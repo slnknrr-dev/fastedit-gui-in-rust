@@ -1139,7 +1139,7 @@ impl App {
             .map_err(|e| format!("Cannot open {}:\n{e}", path.display()))?;
         self.new_doc();
         self.d.path = Some(path.to_path_buf());
-        self.d.language = Language::from_path(path);
+        self.d.language = Language::detect(path, &bytes[..bytes.len().min(256)]);
         if let Some(kind) = fast_hex::detect(&bytes) {
             self.d.binary = Some(kind);
             self.d.bytes = bytes;

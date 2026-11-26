@@ -2,7 +2,7 @@
 //! Line-by-line syntax highlighting. A small state carries block comments and
 //! similar constructs from one line to the next.
 
-use crate::Language;
+use crate::{Language, code};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tok {
@@ -34,6 +34,28 @@ const HTML_COMMENT: State = 2;
 const TEMPLATE: State = 3;
 const IN_TAG: State = 4;
 const FENCE: State = 5;
+const CDATA: State = 13;
+
+/// TypeScript on top of the JavaScript keywords.
+const TS_KEYWORDS: &[&str] = &[
+    "accessor",
+    "any",
+    "asserts",
+    "bigint",
+    "boolean",
+    "infer",
+    "is",
+    "never",
+    "number",
+    "object",
+    "out",
+    "override",
+    "satisfies",
+    "string",
+    "symbol",
+    "unique",
+    "unknown",
+];
 
 const JS_KEYWORDS: &[&str] = &[
     "abstract",
@@ -97,43 +119,43 @@ const JS_KEYWORDS: &[&str] = &[
     "yield",
 ];
 
-fn ch(u: u16) -> char {
+pub(crate) fn ch(u: u16) -> char {
     char::from_u32(u as u32).unwrap_or('\u{fffd}')
 }
 
-fn ident_start(u: u16) -> bool {
+pub(crate) fn ident_start(u: u16) -> bool {
     let c = ch(u);
     c.is_alphabetic() || c == '_' || c == '$'
 }
 
-fn ident_part(u: u16) -> bool {
+pub(crate) fn ident_part(u: u16) -> bool {
     let c = ch(u);
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
-struct Lexer<'a> {
-    t: &'a [u16],
-    i: usize,
-    out: Vec<Span>,
+pub(crate) struct Lexer<'a> {
+    pub(crate) t: &'a [u16],
+    pub(crate) i: usize,
+    pub(crate) out: Vec<Span>,
 }
 
 impl<'a> Lexer<'a> {
-    fn new(t: &'a [u16]) -> Self {
+    pub(crate) fn new(t: &'a [u16]) -> Self {
         Lexer {
             t,
             i: 0,
             out: Vec::new(),
         }
     }
-    fn at(&self, k: usize) -> Option<char> {
+    pub(crate) fn at(&self, k: usize) -> Option<char> {
         self.t.get(self.i + k).map(|&u| ch(u))
     }
-    fn starts(&self, s: &str) -> bool {
+    pub(crate) fn starts(&self, s: &str) -> bool {
         s.encode_utf16()
             .enumerate()
             .all(|(k, u)| self.t.get(self.i + k) == Some(&u))
     }
-    fn push(&mut self, start: usize, tok: Tok) {
+    pub(crate) fn push(&mut self, start: usize, tok: Tok) {
         if self.i > start {
             self.out.push(Span {
                 start,
@@ -142,13 +164,13 @@ impl<'a> Lexer<'a> {
             });
         }
     }
-    fn rest(&mut self, tok: Tok) {
+    pub(crate) fn rest(&mut self, tok: Tok) {
         let s = self.i;
         self.i = self.t.len();
         self.push(s, tok);
     }
     /// Until `end` (consumed); returns whether it was found.
-    fn until(&mut self, end: &str) -> bool {
+    pub(crate) fn until(&mut self, end: &str) -> bool {
         while self.i < self.t.len() {
             if self.starts(end) {
                 self.i += end.encode_utf16().count();
@@ -159,7 +181,7 @@ impl<'a> Lexer<'a> {
         false
     }
     /// A quoted string starting at the quote; handles backslash escapes.
-    fn string(&mut self, q: char) -> bool {
+    pub(crate) fn string(&mut self, q: char) -> bool {
         let s = self.i;
         self.i += 1;
         let mut closed = false;
@@ -176,7 +198,7 @@ impl<'a> Lexer<'a> {
         self.push(s, Tok::String);
         closed
     }
-    fn number(&mut self) {
+    pub(crate) fn number(&mut self) {
         let s = self.i;
         while self
             .at(0)
@@ -186,14 +208,24 @@ impl<'a> Lexer<'a> {
         }
         self.push(s, Tok::Number);
     }
-    fn word(&self) -> String {
+    /// A number whose sign or prefix starts at `s`.
+    pub(crate) fn number_from(&mut self, s: usize) {
+        let n = self.out.len();
+        self.number();
+        if self.out.len() > n {
+            self.out.last_mut().unwrap().start = s;
+        } else if self.t[s..self.i].iter().any(|&u| ch(u).is_ascii_digit()) {
+            self.push(s, Tok::Number);
+        }
+    }
+    pub(crate) fn word(&self) -> String {
         let mut k = self.i;
         while k < self.t.len() && ident_part(self.t[k]) {
             k += 1;
         }
         String::from_utf16_lossy(&self.t[self.i..k])
     }
-    fn next_non_space(&self, from: usize) -> Option<char> {
+    pub(crate) fn next_non_space(&self, from: usize) -> Option<char> {
         self.t[from.min(self.t.len())..]
             .iter()
             .map(|&u| ch(u))
@@ -201,7 +233,7 @@ impl<'a> Lexer<'a> {
     }
 }
 
-fn js(t: &[u16], mut state: State) -> (Vec<Span>, State) {
+fn js(t: &[u16], mut state: State, ts: bool) -> (Vec<Span>, State) {
     let mut l = Lexer::new(t);
     if state == BLOCK_COMMENT {
         let found = l.until("*/");
@@ -243,7 +275,7 @@ fn js(t: &[u16], mut state: State) -> (Vec<Span>, State) {
         } else if ident_start(t[l.i]) {
             let w = l.word();
             l.i += w.encode_utf16().count();
-            if JS_KEYWORDS.contains(&w.as_str()) {
+            if JS_KEYWORDS.contains(&w.as_str()) || (ts && TS_KEYWORDS.contains(&w.as_str())) {
                 l.push(s, Tok::Keyword);
             } else if l.next_non_space(l.i) == Some('(') {
                 l.push(s, Tok::Function);
@@ -282,8 +314,7 @@ fn css(t: &[u16], state: State) -> (Vec<Span>, State) {
             l.push(s, Tok::Keyword);
         } else if c == '#' && l.at(1).is_some_and(|d| d.is_ascii_hexdigit()) {
             l.i += 1;
-            l.number();
-            l.out.last_mut().unwrap().start = s;
+            l.number_from(s);
         } else if c.is_ascii_digit() || (c == '.' && l.at(1).is_some_and(|d| d.is_ascii_digit())) {
             l.number();
             while l.at(0) == Some('%') {
@@ -296,6 +327,7 @@ fn css(t: &[u16], state: State) -> (Vec<Span>, State) {
             {
                 l.i += 1;
             }
+            l.i = l.i.max(s + 1);
             if l.next_non_space(l.i) == Some(':') {
                 // "color:" is a property; "a:hover" in a selector looks the same,
                 // so only lines with an indent or a brace count as declarations.
@@ -316,6 +348,15 @@ fn html(t: &[u16], mut state: State) -> (Vec<Span>, State) {
     let mut l = Lexer::new(t);
     loop {
         match state {
+            CDATA => {
+                let s = l.i;
+                let found = l.until("]]>");
+                l.push(s, Tok::String);
+                if !found {
+                    return (l.out, CDATA);
+                }
+                state = 0;
+            }
             HTML_COMMENT => {
                 let s = l.i;
                 let found = l.until("-->");
@@ -341,6 +382,8 @@ fn html(t: &[u16], mut state: State) -> (Vec<Span>, State) {
                         }) {
                             l.i += 1;
                         }
+                        // `$` starts an identifier but is not part of a name here.
+                        l.i = l.i.max(s + 1);
                         l.push(s, Tok::Attr);
                     } else {
                         l.i += 1;
@@ -353,7 +396,14 @@ fn html(t: &[u16], mut state: State) -> (Vec<Span>, State) {
             _ => {
                 let Some(c) = l.at(0) else { return (l.out, 0) };
                 let s = l.i;
-                if l.starts("<!--") {
+                if l.starts("<![CDATA[") {
+                    l.i += 9;
+                    let found = l.until("]]>");
+                    l.push(s, Tok::String);
+                    if !found {
+                        return (l.out, CDATA);
+                    }
+                } else if l.starts("<!--") {
                     l.i += 4;
                     let found = l.until("-->");
                     l.push(s, Tok::Comment);
@@ -362,13 +412,12 @@ fn html(t: &[u16], mut state: State) -> (Vec<Span>, State) {
                     }
                 } else if c == '<'
                     && l.at(1)
-                        .is_some_and(|d| d.is_alphabetic() || d == '/' || d == '!')
+                        .is_some_and(|d| d.is_alphabetic() || d == '/' || d == '!' || d == '?')
                 {
                     l.i += 1;
-                    while l
-                        .at(0)
-                        .is_some_and(|c| c.is_alphanumeric() || c == '/' || c == '!' || c == '-')
-                    {
+                    while l.at(0).is_some_and(|c| {
+                        c.is_alphanumeric() || c == '/' || c == '!' || c == '-' || c == '?'
+                    }) {
                         l.i += 1;
                     }
                     l.push(s, Tok::Tag);
@@ -400,8 +449,7 @@ fn json(t: &[u16]) -> Vec<Span> {
             }
         } else if c == '-' || c.is_ascii_digit() {
             l.i += 1;
-            l.number();
-            l.out.last_mut().unwrap().start = s;
+            l.number_from(s);
         } else if ident_start(t[l.i]) {
             let w = l.word();
             l.i += w.encode_utf16().count();
@@ -465,10 +513,7 @@ fn keyed(t: &[u16], lang: Language) -> Vec<Span> {
             && lang != Language::Ini
         {
             l.i += 1;
-            l.number();
-            if let Some(last) = l.out.last_mut() {
-                last.start = s;
-            }
+            l.number_from(s);
         } else if ident_start(t[l.i]) {
             let w = l.word();
             l.i += w.encode_utf16().count();
@@ -564,13 +609,24 @@ fn markdown(t: &[u16], state: State) -> (Vec<Span>, State) {
 pub fn line(lang: Language, text: &[u16], state: State) -> (Vec<Span>, State) {
     match lang {
         Language::Plain => (Vec::new(), 0),
-        Language::JavaScript => js(text, state),
+        Language::JavaScript => js(text, state, false),
+        Language::TypeScript => js(text, state, true),
         Language::Css => css(text, state),
-        Language::Html => html(text, state),
+        Language::Html | Language::Xml => html(text, state),
         Language::Json => (json(text), 0),
         Language::Yaml | Language::Toml | Language::Ini => (keyed(text, lang), 0),
         Language::MimeTypes => (mime_types(text), 0),
         Language::Markdown => markdown(text, state),
+        Language::C => code::clike(code::Family::C, text, state),
+        Language::Cpp => code::clike(code::Family::Cpp, text, state),
+        Language::Rust => code::clike(code::Family::Rust, text, state),
+        Language::Go => code::clike(code::Family::Go, text, state),
+        Language::Zig => code::clike(code::Family::Zig, text, state),
+        Language::Makefile => code::makefile(text, state),
+        Language::Shell => code::shell(text, state),
+        Language::PowerShell => code::powershell(text, state),
+        Language::Batch => code::batch(text, state),
+        Language::Ignore => (code::ignore(text), 0),
     }
 }
 
@@ -693,5 +749,38 @@ mod tests {
         assert_eq!(t[0], ("color".into(), Tok::Key));
         assert_eq!(t[1], ("#fff".into(), Tok::Number));
         assert_eq!(st, BLOCK_COMMENT);
+    }
+}
+
+#[cfg(test)]
+mod more_tests {
+    use super::*;
+
+    fn toks(lang: Language, s: &str, state: State) -> (Vec<(String, Tok)>, State) {
+        let w: Vec<u16> = s.encode_utf16().collect();
+        let (spans, st) = line(lang, &w, state);
+        (
+            spans
+                .iter()
+                .map(|p| (String::from_utf16_lossy(&w[p.start..p.end]), p.tok))
+                .collect(),
+            st,
+        )
+    }
+
+    #[test]
+    fn typescript_and_xml() {
+        let (t, _) = toks(Language::TypeScript, "let x: unknown = y satisfies T;", 0);
+        assert!(t.contains(&("unknown".into(), Tok::Keyword)));
+        assert!(t.contains(&("satisfies".into(), Tok::Keyword)));
+        let (t, _) = toks(Language::JavaScript, "let unknown = 1", 0);
+        assert!(!t.contains(&("unknown".into(), Tok::Keyword)));
+        let (t, _) = toks(Language::Xml, "<?xml version=\"1.0\"?>", 0);
+        assert_eq!(t[0], ("<?xml".into(), Tok::Tag));
+        let (_, st) = toks(Language::Xml, "<a><![CDATA[ x < y", 0);
+        assert_eq!(st, CDATA);
+        let (t, st) = toks(Language::Xml, "]]></a>", st);
+        assert_eq!(t[0], ("]]>".into(), Tok::String));
+        assert_eq!(st, 0);
     }
 }
