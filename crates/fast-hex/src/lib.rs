@@ -2,6 +2,7 @@
 //! Binary detection and the hex view.
 
 pub mod doc;
+pub mod info;
 pub use doc::{HexDoc, parse_hex, to_hex};
 pub mod zones;
 pub use zones::{Zone, ZoneKind, zone_at, zones};
