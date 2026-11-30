@@ -33,7 +33,10 @@ impl Profile {
             .next()
             .unwrap_or(path)
             .to_ascii_lowercase();
-        let stem = file.strip_suffix(".exe").unwrap_or(&file);
+        let stem = file
+            .strip_suffix(".exe")
+            .or_else(|| file.strip_suffix(".com"))
+            .unwrap_or(&file);
         match stem {
             "fcode" => Profile::Code,
             "fnote" => Profile::Note,
@@ -422,11 +425,16 @@ fn parse_bool(v: &str) -> Option<bool> {
     }
 }
 
+/// Commands that run without a window (`fast check FILE`).
+pub const COMMANDS: [&str; 3] = ["check", "parse", "convert"];
+
 #[derive(Debug, PartialEq)]
 pub enum Action {
     Run(Box<Settings>),
     Help,
     Version,
+    /// A command without a window: its name and arguments.
+    Cli(String, Vec<String>),
 }
 
 /// Environment variables and the settings they map to.
@@ -466,6 +474,10 @@ pub fn resolve(
 ) -> Result<Action, String> {
     let profile = Profile::from_exe(exe);
     let mut s = Settings::for_profile(profile);
+
+    if let Some(cmd) = args.first().filter(|a| COMMANDS.contains(&a.as_str())) {
+        return Ok(Action::Cli(cmd.clone(), args[1..].to_vec()));
+    }
 
     // Pass 1: options that change how the rest is read.
     let mut config_path = default_config;
@@ -634,6 +646,28 @@ pub fn help_text(exe: &str) -> String {
         "fast {VERSION} — text, hex and image editor
 
 Usage: {exe} [OPTIONS] [FILE]...
+       {exe} check | parse | convert ...     (no window; see Commands)
+
+Commands (no window; run fastc.exe or fast.com from a console to wait for them)
+  check [--as LANG] [--quiet] FILE...
+        What each file is (binary kind, image size, executable, or text with
+        its encoding, line endings and language: by name, by its first line
+        or by trying every highlighter) and its problems: full parsing for
+        JSON, TOML, YAML and XML, a lexical check for code (unclosed strings,
+        comments and brackets). Exit code 0 clean, 1 problems, 2 unreadable.
+  parse FILE [QUERY] [--as FORMAT] [--json] [--ascii-only] [--no-escape]
+        JSON, YAML, TOML: QUERY is a path, some>path>0>value (* for every
+        child, -1 for the last item). XML, HTML: QUERY is a CSS-like
+        selector, div.item > a, ending in @attr, ::attr(name), ::text or
+        ::html. Without QUERY: the whole document as JSON.
+        Strings print as they are; --json prints JSON literals; --ascii-only
+        escapes everything outside ASCII (as JSON escapes); --no-escape never escapes.
+        Exit code 1 when nothing matches.
+  convert FILE [--to FORMAT] [--from FORMAT] [-o OUT] [--encoding ENC] [--eol crlf|lf]
+        Data: json yaml toml xml. Markdown to html. Images to png ico bmp
+        [Pro]. Text: --encoding utf-8|utf-8-bom|utf-16le|cp1251|cp1252 and
+        --eol re-encode it. Writes to OUT or to standard output.
+  FILE may be - for standard input.
 
 Modes
   --text                      Plain text (default)

@@ -8,6 +8,7 @@
 #![deny(unreachable_patterns)]
 
 mod app;
+mod cli;
 mod dialogs;
 mod editor;
 pub mod ext;
@@ -70,6 +71,11 @@ pub fn main(extensions: &'static ext::Extensions) {
             }
         }
         Ok(Action::Run(settings)) => std::process::exit(app::run(*settings, default_config)),
+        Ok(Action::Cli(cmd, rest)) => {
+            use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+            let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+            std::process::exit(cli::run(&cmd, &rest));
+        }
         Err(e) => {
             let text = format!("{e}\n\nRun {name} --help to see the options.");
             if !print_to_console(&format!("{name}: {text}\n")) {
@@ -88,4 +94,56 @@ fn print_to_console(text: &str) -> bool {
     out.write_all(text.as_bytes())
         .and_then(|_| out.flush())
         .is_ok()
+}
+
+/// The console companion (`fastc.exe`, installed as `fast.com` next to
+/// `fast.exe`): commands run here and the console waits for them; anything
+/// else starts the editor window and returns at once.
+pub fn console_main(extensions: &'static ext::Extensions) -> i32 {
+    ext::install(extensions);
+    let mut argv = std::env::args();
+    let argv0 = argv.next().unwrap_or_else(|| "fast".into());
+    let args: Vec<String> = argv.collect();
+    let name = Profile::from_exe(&argv0).name();
+    match args.first().map(String::as_str) {
+        Some(c) if fast_core::COMMANDS.contains(&c) => return cli::run(c, &args[1..]),
+        Some("-h" | "--help" | "/?") => {
+            print!("{}", help_text(name));
+            return 0;
+        }
+        Some("-V" | "--version") => {
+            println!("fast {VERSION} {}", edition());
+            return 0;
+        }
+        _ => {}
+    }
+    // The window: fast.exe beside fast.com (or fastc.exe).
+    let me = std::env::current_exe().unwrap_or_default();
+    let dir = me.parent().map(PathBuf::from).unwrap_or_default();
+    let stem = me
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "fast".into());
+    let gui = [
+        format!("{stem}.exe"),
+        format!("{}.exe", stem.trim_end_matches('c')),
+    ]
+    .into_iter()
+    .map(|n| dir.join(n))
+    .find(|p| p.exists() && *p != me);
+    match gui {
+        Some(g) => match std::process::Command::new(&g).args(&args).spawn() {
+            Ok(_) => 0,
+            Err(e) => {
+                eprintln!("{name}: cannot start {}: {e}", g.display());
+                2
+            }
+        },
+        None => {
+            eprintln!(
+                "{name}: {stem}.exe is not next to this program; commands: check, parse, convert (--help)"
+            );
+            2
+        }
+    }
 }

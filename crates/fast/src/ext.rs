@@ -167,6 +167,10 @@ pub struct Feature {
 /// HTML instead of Markdown) → a status bar message, `Ok(None)` if cancelled.
 pub type Export = fn(HWND, &str, &str, &Path, bool) -> Result<Option<String>, String>;
 
+/// An image file's bytes and the target format (`png`, `ico`, `bmp`) → the
+/// converted file. Runs without a window.
+pub type ConvertImage = fn(&[u8], &str) -> Result<Vec<u8>, String>;
+
 /// The edition's license: Help → License… and a line in Help → About.
 pub struct License {
     /// Help → License…: show the license and let the user enter a key.
@@ -180,6 +184,8 @@ pub struct Extensions {
     pub edition: &'static str,
     pub features: &'static [Feature],
     pub export: Option<Export>,
+    /// `fast convert IMAGE --to png|ico|bmp`.
+    pub convert_image: Option<ConvertImage>,
     pub license: Option<License>,
     /// Help → About: the license text and the components.
     pub about: &'static str,
@@ -190,6 +196,7 @@ pub const COMMUNITY: Extensions = Extensions {
     edition: "Community",
     features: &[],
     export: None,
+    convert_image: None,
     license: None,
     about: "Text and hex editor for Windows.\n© 2026 Yury Slinkin\n\n\
             This program is free software: you can redistribute it and modify it under the terms \

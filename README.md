@@ -5,9 +5,12 @@ window drawn with Direct2D and DirectWrite, no runtime to install.
 
 - Open and save with the encoding and line endings kept (UTF-8, UTF-16,
   Windows-1251, Windows-1252), find and replace, go to line, printing.
-- Syntax highlighting (JavaScript/TypeScript, CSS, HTML, JSON, YAML, TOML,
-  INI, nginx mime.types, Markdown), line numbers, current line, word wrap,
-  undo and redo, files of hundreds of megabytes.
+- Syntax highlighting: JavaScript, TypeScript, C and C++ of every standard
+  (with the preprocessor), Rust, Go, Zig, Makefiles, HTML, XML, CSS, JSON,
+  YAML, TOML, INI, nginx mime.types, Markdown, sh, PowerShell, batch files,
+  .gitignore and .npmignore; scripts without an extension by their first
+  line. Line numbers, current line, word wrap, undo and redo, files of
+  hundreds of megabytes.
 - Split view (Ctrl+\) and Markdown preview (Ctrl+Shift+M) with headings,
   lists, task lists, quotes, tables, code and links.
 - Hex editor (Ctrl+Shift+H): edit, insert and delete bytes in files of any
@@ -27,6 +30,34 @@ window drawn with Direct2D and DirectWrite, no runtime to install.
 - Profiles by executable name, options and environment variables.
 - `--enable-NAME` and `--disable-NAME` switch view settings and whole
   features on and off; the last one wins (`fast --help`).
+
+## Commands without a window
+
+```powershell
+fast check build.rs package.json logo.png    # what each file is, and its problems
+fast parse package.json "scripts>build"      # a value by path
+fast parse page.html "div.item > a@href"     # elements by CSS-like selector
+fast convert Cargo.toml --to json            # json, yaml, toml, xml
+fast convert README.md --to html -o README.html
+fast convert notes.txt --encoding utf-8 --eol lf -o notes.txt
+```
+
+- `check`: binary files by signature (image sizes, damaged PNG chunks,
+  executable machine and subsystem, cut-off ZIP and PDF files); text by
+  encoding, line endings and language (by name, by its first line, or by
+  trying every highlighter). JSON, TOML, YAML and XML are parsed fully;
+  code gets a lexical check: unclosed strings, comments and brackets.
+- `parse`: a path `some>path>0>value` in JSON, YAML and TOML (`*` for every
+  child, `-1` for the last item); a selector in XML and HTML ending in
+  `@attr`, `::text` or `::html`. Strings print as they are; `--json` prints
+  JSON literals, `--ascii-only` escapes everything outside ASCII.
+- Exit codes: 0 done, 1 problems found or nothing matched, 2 an error.
+  `-` reads standard input.
+
+`fast.exe` is a window program: a console does not wait for it. The build
+also makes `fastc.exe`, a console program: copy it next to `fast.exe` as
+`fast.com`, and `fast check …` in cmd or PowerShell runs there (`.com`
+comes before `.exe`) and waits; `fast FILE` still opens the window.
 
 ## Editions
 

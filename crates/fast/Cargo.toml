@@ -20,11 +20,18 @@ path = "src/lib.rs"
 name = "fast"
 path = "src/main.rs"
 
+# The console companion: install it as fast.com next to fast.exe.
+[[bin]]
+name = "fastc"
+path = "src/console.rs"
+
 [dependencies]
 fast-core.workspace = true
+fast-data = { path = "../fast-data" }
 fast-hex.workspace = true
 fast-text.workspace = true
 fast-tree.workspace = true
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 
 windows-numerics = "0.3"
 
