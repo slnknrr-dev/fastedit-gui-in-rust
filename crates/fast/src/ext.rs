@@ -202,7 +202,8 @@ pub const COMMUNITY: Extensions = Extensions {
             This program is free software: you can redistribute it and modify it under the terms \
             of the GNU Affero General Public License, version 3 or any later version. \
             It comes with ABSOLUTELY NO WARRANTY.",
-    components: "fast, fast-core, fast-hex, fast-text, fast-tree: AGPL-3.0-or-later\n\
+    components: "fast, fast-core, fast-data, fast-hex, fast-text, fast-tree: AGPL-3.0-or-later\n\
+                 pulldown-cmark, toml, yaml-rust2 and others: MIT OR Apache-2.0\n\
                  windows: MIT OR Apache-2.0",
 };
 
