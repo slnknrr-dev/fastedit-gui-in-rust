@@ -284,3 +284,9 @@ pub fn notify(view: HWND, code: u16) {
         }
     }
 }
+
+/// What the GPU does in this window (--enable-gpu, --disable-gpu): views
+/// that draw by themselves follow it (`images: false`: draw with the CPU).
+pub fn gpu() -> fast_core::Gpu {
+    crate::gpu::get()
+}
