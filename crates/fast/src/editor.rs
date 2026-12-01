@@ -1106,7 +1106,7 @@ impl Ed {
                         D2D1_ANTIALIAS_MODE_ALIASED,
                     );
                     rt.DrawTextLayout(
-                        Vector2 { X: x0, Y: y },
+                        Vector2 { x: x0, y },
                         &lay,
                         &res.fg,
                         D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
@@ -1149,8 +1149,8 @@ impl Ed {
                         };
                         rt.DrawTextLayout(
                             Vector2 {
-                                X: gutter - 2.0 * PAD - m.width,
-                                Y: y,
+                                x: gutter - 2.0 * PAD - m.width,
+                                y,
                             },
                             &lay,
                             brush,

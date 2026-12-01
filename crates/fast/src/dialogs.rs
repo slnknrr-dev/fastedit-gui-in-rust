@@ -111,14 +111,14 @@ fn task(t: Task) -> i32 {
 
 unsafe extern "system" fn task_callback(
     hwnd: HWND,
-    msg: TASKDIALOG_NOTIFICATIONS,
+    msg: u32,
     wp: WPARAM,
     _: LPARAM,
     _: isize,
 ) -> windows::core::HRESULT {
     // comctl redraws the frame after creation, so apply again on the first timer ticks.
-    let early_tick = msg == TDN_TIMER && wp.0 < 600;
-    if msg == TDN_CREATED || msg == TDN_DIALOG_CONSTRUCTED || early_tick {
+    let early_tick = msg == TDN_TIMER.0 as u32 && wp.0 < 600;
+    if msg == TDN_CREATED.0 as u32 || msg == TDN_DIALOG_CONSTRUCTED.0 as u32 || early_tick {
         theme::apply_remembered(hwnd);
     }
     windows::core::HRESULT(0)

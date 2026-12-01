@@ -349,8 +349,8 @@ impl Pv {
                         if let Some(lay) = &l.layout {
                             rt.DrawTextLayout(
                                 Vector2 {
-                                    X: l.x + CODE_PAD,
-                                    Y: y + CODE_PAD,
+                                    x: l.x + CODE_PAD,
+                                    y: y + CODE_PAD,
                                 },
                                 lay,
                                 &res.fg,
@@ -375,8 +375,8 @@ impl Pv {
                             let cx = l.x + col * c as f32;
                             rt.DrawTextLayout(
                                 Vector2 {
-                                    X: cx + CELL_PAD,
-                                    Y: y + CELL_PAD,
+                                    x: cx + CELL_PAD,
+                                    y: y + CELL_PAD,
                                 },
                                 cl,
                                 &res.fg,
@@ -424,7 +424,7 @@ impl Pv {
                                 );
                             }
                             rt.DrawTextLayout(
-                                Vector2 { X: l.x, Y: y },
+                                Vector2 { x: l.x, y },
                                 lay,
                                 text_brush,
                                 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
@@ -439,8 +439,8 @@ impl Pv {
                         if let Some(m) = &l.marker {
                             rt.DrawTextLayout(
                                 Vector2 {
-                                    X: l.x - LIST_STEP,
-                                    Y: y,
+                                    x: l.x - LIST_STEP,
+                                    y,
                                 },
                                 m,
                                 &res.muted,

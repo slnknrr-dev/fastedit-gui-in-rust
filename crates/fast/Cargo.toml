@@ -33,10 +33,10 @@ fast-text.workspace = true
 fast-tree.workspace = true
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 
-windows-numerics = "0.3"
+windows-numerics = "0.101"
 
 [dependencies.windows]
-version = "0.62"
+version = "0.101"
 features = [
   "Win32_Foundation",
   "Win32_Graphics_Direct2D",
