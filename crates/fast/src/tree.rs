@@ -132,7 +132,11 @@ impl Tree {
     }
 
     fn insert(&mut self, parent: HTREEITEM, name: &str, node: Node) -> HTREEITEM {
-        let icon = self.icon(&node.path, node.is_dir);
+        // An archive keeps its own icon although it opens like a folder.
+        let icon = self.icon(
+            &node.path,
+            node.is_dir && !fast_archive::is_archive(&node.path),
+        );
         let is_dir = node.is_dir;
         self.nodes.push(node);
         let mut text: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
@@ -161,6 +165,10 @@ impl Tree {
         if !e.is_dir {
             return e.modified.is_some_and(|m| self.filter.matches(m));
         }
+        // Inside archives the filter applies to files only.
+        if fast_archive::children(&e.path).is_some() {
+            return true;
+        }
         if let Some(&v) = self.matches.get(&e.path) {
             return v;
         }
@@ -173,19 +181,34 @@ impl Tree {
     }
 
     fn load(&mut self, item: HTREEITEM, dir: &Path) {
-        let entries = fast_tree::list_dir(dir).unwrap_or_default();
+        // A folder, an archive, or a folder inside an archive.
+        let entries: Vec<fast_tree::Entry> = match fast_archive::children(dir) {
+            Some(r) => r
+                .unwrap_or_default()
+                .into_iter()
+                .map(|c| fast_tree::Entry {
+                    name: c.name,
+                    path: c.path,
+                    is_dir: c.is_dir,
+                    modified: c.modified,
+                })
+                .collect(),
+            None => fast_tree::list_dir(dir).unwrap_or_default(),
+        };
         let mut any = false;
         for e in entries {
             if !self.visible(&e) {
                 continue;
             }
             let status = self.git.as_ref().and_then(|g| g.status(&e.path, e.is_dir));
+            // An archive opens like a folder.
+            let is_dir = e.is_dir || fast_archive::is_archive(&e.path);
             self.insert(
                 item,
                 &e.name,
                 Node {
                     path: e.path,
-                    is_dir: e.is_dir,
+                    is_dir: is_dir,
                     loaded: false,
                     status,
                 },

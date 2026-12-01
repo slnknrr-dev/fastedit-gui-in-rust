@@ -247,6 +247,29 @@ pub struct Settings {
     pub warnings: Vec<String>,
     /// Features switched off with --disable-NAME (names from [`FEATURES`]).
     pub disabled: Vec<String>,
+    pub gpu: Gpu,
+}
+
+/// What the GPU does (--enable-gpu, --disable-gpu, --enable-gpu-igpu).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gpu {
+    /// Hardware drawing (Direct2D on the GPU); off: drawn by the CPU.
+    pub images: bool,
+    /// Direct3D 11 swap chains and a Direct2D device context (--enable-gpu)
+    /// instead of Direct2D window targets.
+    pub text: bool,
+    /// `Some(true)`: the integrated GPU; `Some(false)`: the discrete one.
+    pub igpu: Option<bool>,
+}
+
+impl Default for Gpu {
+    fn default() -> Gpu {
+        Gpu {
+            images: true,
+            text: false,
+            igpu: None,
+        }
+    }
 }
 
 /// Settings that --enable-NAME and --disable-NAME turn on and off.
@@ -305,6 +328,7 @@ impl Settings {
             config: None,
             warnings: Vec::new(),
             disabled: Vec::new(),
+            gpu: Gpu::default(),
         };
         match profile {
             Profile::Fast => {}
@@ -329,6 +353,11 @@ impl Settings {
 
     /// --enable-NAME / --disable-NAME: a view setting or a feature.
     pub fn switch(&mut self, name: &str, on: bool) -> Result<(), String> {
+        match name {
+            "gpu" => return self.set("gpu", if on { "true" } else { "false" }),
+            "gpu-igpu" => return self.set("gpu-igpu", if on { "true" } else { "false" }),
+            _ => {}
+        }
         if VIEW_SWITCHES.contains(&name) {
             return self.set(name, if on { "true" } else { "false" });
         }
@@ -375,6 +404,20 @@ impl Settings {
             "status-bar" => self.status_bar = parse_bool(v).ok_or_else(bad)?,
             "tabs" => self.tabs = parse_bool(v).ok_or_else(bad)?,
             "readonly" => self.readonly = parse_bool(v).ok_or_else(bad)?,
+            "gpu" => match v.to_ascii_lowercase().as_str() {
+                "default" => self.gpu = Gpu::default(),
+                _ => {
+                    let on = parse_bool(v).ok_or_else(bad)?;
+                    self.gpu.images = on;
+                    self.gpu.text = on;
+                }
+            },
+            "gpu-igpu" => {
+                self.gpu.igpu = match v.to_ascii_lowercase().as_str() {
+                    "default" => None,
+                    _ => Some(parse_bool(v).ok_or_else(bad)?),
+                }
+            }
             "menubar-on-alt" => self.menubar_on_alt = parse_bool(v).ok_or_else(bad)?,
             "zoom" => {
                 self.zoom = v
@@ -456,6 +499,8 @@ pub const ENV_KEYS: &[(&str, &str)] = &[
     ("FAST_CORNERS", "corners"),
     ("FAST_ENABLE", "enable"),
     ("FAST_DISABLE", "disable"),
+    ("FAST_GPU", "gpu"),
+    ("FAST_GPU_IGPU", "gpu-igpu"),
 ];
 
 /// Resolve settings for one start.
@@ -465,12 +510,15 @@ pub const ENV_KEYS: &[(&str, &str)] = &[
 /// - `env`: reads an environment variable.
 /// - `read_config`: reads the config file at a path; `None` if it is missing.
 /// - `default_config`: the default config path for slow.
+/// - `rc`: the .fastrc files that exist, as (path, text), least important
+///   first (see [`rc_paths`]).
 pub fn resolve(
     exe: &str,
     args: &[String],
     env: &dyn Fn(&str) -> Option<String>,
     read_config: &dyn Fn(&std::path::Path) -> Option<String>,
     default_config: Option<PathBuf>,
+    rc: &[(PathBuf, String)],
 ) -> Result<Action, String> {
     let profile = Profile::from_exe(exe);
     let mut s = Settings::for_profile(profile);
@@ -520,6 +568,15 @@ pub fn resolve(
         }
     }
 
+    // .fastrc files: default options for every profile.
+    if !no_config {
+        for (path, text) in rc {
+            if let Err(e) = apply_options(&mut s, &rc_tokens(text), false) {
+                s.warnings.push(format!("{}: {e}", path.display()));
+            }
+        }
+    }
+
     // Environment.
     for (var, key) in ENV_KEYS {
         if let Some(v) = env(var) {
@@ -538,11 +595,21 @@ pub fn resolve(
     }
 
     // Options.
+    apply_options(&mut s, args, true)?;
+    Ok(Action::Run(Box::new(s)))
+}
+
+/// Options in the order given (the last one wins). `files`: positionals
+/// are files to open; otherwise (.fastrc) they are an error.
+fn apply_options(s: &mut Settings, args: &[String], files: bool) -> Result<(), String> {
     let mut i = 0;
     let mut only_files = false;
     while i < args.len() {
         let arg = &args[i];
         if only_files || !arg.starts_with('-') || arg == "-" {
+            if !files {
+                return Err(format!("{arg}: files cannot be named here, only options"));
+            }
             s.files.push(PathBuf::from(arg));
             i += 1;
             continue;
@@ -575,24 +642,24 @@ pub fn resolve(
             "--config" => {
                 value(&mut i)?;
             }
-            "--text" => flag(&mut s, "mode", "text")?,
-            "--hex" => flag(&mut s, "mode", "hex")?,
-            "--md" | "--markdown" => flag(&mut s, "mode", "md")?,
-            "--calc" => flag(&mut s, "mode", "calc")?,
-            "--notes" => flag(&mut s, "mode", "notes")?,
-            "--paint" => flag(&mut s, "mode", "paint")?,
-            "--time-travel" => flag(&mut s, "mode", "time-travel")?,
+            "--text" => flag(s, "mode", "text")?,
+            "--hex" => flag(s, "mode", "hex")?,
+            "--md" | "--markdown" => flag(s, "mode", "md")?,
+            "--calc" => flag(s, "mode", "calc")?,
+            "--notes" => flag(s, "mode", "notes")?,
+            "--paint" => flag(s, "mode", "paint")?,
+            "--time-travel" => flag(s, "mode", "time-travel")?,
             "--mode" => s.set("mode", &value(&mut i)?)?,
-            "--line-numbers" => flag(&mut s, "line-numbers", "true")?,
-            "--no-line-numbers" => flag(&mut s, "line-numbers", "false")?,
-            "--tree" => flag(&mut s, "tree", "true")?,
-            "--no-tree" => flag(&mut s, "tree", "false")?,
-            "--split" => flag(&mut s, "split", "true")?,
-            "--no-split" => flag(&mut s, "split", "false")?,
-            "--wrap" => flag(&mut s, "wrap", "true")?,
-            "--no-wrap" => flag(&mut s, "wrap", "false")?,
-            "--no-status-bar" => flag(&mut s, "status-bar", "false")?,
-            "-r" | "--readonly" => flag(&mut s, "readonly", "true")?,
+            "--line-numbers" => flag(s, "line-numbers", "true")?,
+            "--no-line-numbers" => flag(s, "line-numbers", "false")?,
+            "--tree" => flag(s, "tree", "true")?,
+            "--no-tree" => flag(s, "tree", "false")?,
+            "--split" => flag(s, "split", "true")?,
+            "--no-split" => flag(s, "split", "false")?,
+            "--wrap" => flag(s, "wrap", "true")?,
+            "--no-wrap" => flag(s, "wrap", "false")?,
+            "--no-status-bar" => flag(s, "status-bar", "false")?,
+            "-r" | "--readonly" => flag(s, "readonly", "true")?,
             "--pin" => {
                 let v = value(&mut i)?;
                 s.set("pin", &v)?;
@@ -607,7 +674,7 @@ pub fn resolve(
         }
         i += 1;
     }
-    Ok(Action::Run(Box::new(s)))
+    Ok(())
 }
 
 fn split_opt(arg: &str) -> (&str, Option<&str>) {
@@ -684,6 +751,11 @@ Switches (in order: the last one wins)
     View:      highlight line-numbers tree split wrap status-bar tabs readonly
                menubar-on-alt
     Features:  markdown hex git export calc notes paint time-travel rates
+    GPU:       gpu        on: everything drawn through Direct3D 11 on the GPU;
+                          off: everything drawn by the CPU.
+                          Default: Direct2D window targets, on the GPU.
+               gpu-igpu   on: the integrated GPU; off: the discrete one.
+                          Default: the system's choice.
                (a disabled feature has no menu item and does nothing at start)
 
 View
@@ -705,9 +777,13 @@ Look
   --border COLOR|accent|none         Windows 11
   --corners square|round             Windows 11
 
-Config (slow only)
-  --config PATH               Read settings from PATH
-  --no-config                 Ignore the config file
+Config
+  .fastrc                     Default options, read in every profile from the
+                              folder of fast.exe, %UserProfile% and the current
+                              folder (later ones win): options as on the command
+                              line, # starts a comment
+  --config PATH               Read settings from PATH (slow only)
+  --no-config                 Ignore .fastrc and the config file
 
 Other
   -V, --version
@@ -727,7 +803,7 @@ Environment
   FAST_BORDER FAST_CORNERS           Same values as the options above
   FAST_ENABLE=NAME,…  FAST_DISABLE=NAME,…
 
-Precedence: options > environment > config (slow) > profile > defaults
+Precedence: options > environment > .fastrc > config (slow) > profile > defaults
 "
     )
 }
@@ -754,6 +830,7 @@ mod tests {
             &|k| env.iter().find(|(a, _)| a == k).map(|(_, b)| b.clone()),
             &|_| config.clone(),
             Some(PathBuf::from("config.toml")),
+            &[],
         )
     }
 
@@ -893,5 +970,134 @@ mod tests {
         let s = settings(run("fast", &[], &[("FAST_ZOOM", "huge")], None));
         assert_eq!(s.zoom, 100);
         assert_eq!(s.warnings.len(), 1);
+    }
+}
+
+/// Where .fastrc files are read, least important first: the folder of the
+/// executable, the user's profile folder, the current folder. A folder
+/// that appears twice is read once, at its last place.
+pub fn rc_paths(
+    exe_dir: Option<PathBuf>,
+    home: Option<PathBuf>,
+    cwd: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for dir in [exe_dir, home, cwd].into_iter().flatten() {
+        let p = dir.join(".fastrc");
+        let key = p.to_string_lossy().to_lowercase();
+        out.retain(|q| q.to_string_lossy().to_lowercase() != key);
+        out.push(p);
+    }
+    out
+}
+
+/// The options in a .fastrc: words separated by spaces and line breaks,
+/// "double quotes" around a word with spaces, `#` to the end of the line.
+pub fn rc_tokens(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let mut cur = String::new();
+        let mut quoted = false;
+        let mut has = false;
+        let chars: Vec<char> = line.chars().collect();
+        for (k, &c) in chars.iter().enumerate() {
+            match c {
+                '"' => {
+                    quoted = !quoted;
+                    has = true;
+                }
+                // `# note` is a comment; `#112233` is a color.
+                '#' if !quoted && !has && chars.get(k + 1).is_none_or(|n| n.is_whitespace()) => {
+                    break;
+                }
+                c if c.is_whitespace() && !quoted => {
+                    if has {
+                        out.push(std::mem::take(&mut cur));
+                        has = false;
+                    }
+                }
+                c => {
+                    cur.push(c);
+                    has = true;
+                }
+            }
+        }
+        if has {
+            out.push(cur);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod fastrc_tests {
+    use super::*;
+
+    fn go(rcs: &[(PathBuf, String)], args: &[&str]) -> Settings {
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        match resolve("fast", &args, &|_| None, &|_| None, None, rcs).unwrap() {
+            Action::Run(s) => *s,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn rc(t: &str) -> (PathBuf, String) {
+        (PathBuf::from(".fastrc"), t.to_string())
+    }
+
+    #[test]
+    fn tokens() {
+        assert_eq!(
+            rc_tokens(
+                "# defaults\n--enable-gpu --theme dark # dark\n--fg #112233\n--font \"Cascadia Mono:11\"\n"
+            ),
+            [
+                "--enable-gpu",
+                "--theme",
+                "dark",
+                "--fg",
+                "#112233",
+                "--font",
+                "Cascadia Mono:11"
+            ]
+        );
+    }
+
+    #[test]
+    fn files_and_order() {
+        let s = go(&[rc("--enable-gpu --theme dark")], &[]);
+        assert!(s.gpu.text && s.gpu.images);
+        assert_eq!(s.theme, Theme::Dark);
+        // Later files and the command line win.
+        let s = go(
+            &[rc("--enable-gpu"), rc("--disable-gpu")],
+            &["--enable-gpu-igpu"],
+        );
+        assert!(!s.gpu.images && !s.gpu.text);
+        assert_eq!(s.gpu.igpu, Some(true));
+        assert_eq!(
+            go(&[rc("--enable-gpu")], &["--no-config"]).gpu,
+            Gpu::default()
+        );
+        // Mistakes are warnings, not a failed start; files are not opened.
+        let s = go(&[rc("--bogus"), rc("notes.txt")], &[]);
+        assert_eq!(s.warnings.len(), 2, "{:?}", s.warnings);
+        assert!(s.files.is_empty());
+    }
+
+    #[test]
+    fn paths() {
+        let p = rc_paths(
+            Some(r"C:\t".into()),
+            Some(r"C:\u".into()),
+            Some(r"c:\T".into()),
+        );
+        assert_eq!(
+            p,
+            [
+                PathBuf::from(r"C:\u\.fastrc"),
+                PathBuf::from(r"c:\T\.fastrc")
+            ]
+        );
     }
 }

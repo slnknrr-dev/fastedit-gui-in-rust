@@ -5,7 +5,7 @@
 
 use fast_hex::{HexDoc, Zone, ZoneKind, zone_at, zones};
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Direct2D::Common::*;
+
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
@@ -19,13 +19,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
-use crate::editor::{EM_REDO, Look, color, d2d, dwrite, rect};
+use crate::editor::{EM_REDO, Look, color, dwrite, rect};
 
 const PER_ROW: usize = 16;
 const PAD: f32 = 6.0;
 
 struct Res {
-    rt: ID2D1HwndRenderTarget,
+    rt: crate::gpu::Target,
     fg: ID2D1SolidColorBrush,
     dim: ID2D1SolidColorBrush,
     sel: ID2D1SolidColorBrush,
@@ -409,20 +409,12 @@ impl Hx {
         }
         let mut rc = RECT::default();
         unsafe { GetClientRect(self.hwnd, &mut rc) }.ok()?;
-        let props = D2D1_RENDER_TARGET_PROPERTIES {
-            dpiX: self.dpi,
-            dpiY: self.dpi,
-            ..Default::default()
-        };
-        let hp = D2D1_HWND_RENDER_TARGET_PROPERTIES {
-            hwnd: self.hwnd,
-            pixelSize: D2D_SIZE_U {
-                width: rc.right.max(1) as u32,
-                height: rc.bottom.max(1) as u32,
-            },
-            presentOptions: D2D1_PRESENT_OPTIONS_NONE,
-        };
-        let rt = unsafe { d2d().CreateHwndRenderTarget(&props, &hp) }.ok()?;
+        let rt = crate::gpu::Target::new(
+            self.hwnd,
+            rc.right.max(1) as u32,
+            rc.bottom.max(1) as u32,
+            self.dpi,
+        )?;
         let brush = |c: u32| unsafe { rt.CreateSolidColorBrush(&color(c), None) }.ok();
         let l = self.look;
         self.res = Some(Res {
@@ -440,14 +432,7 @@ impl Hx {
         Some(())
     }
 
-    fn text(
-        &self,
-        rt: &ID2D1HwndRenderTarget,
-        s: &str,
-        x: f32,
-        y: f32,
-        brush: &ID2D1SolidColorBrush,
-    ) {
+    fn text(&self, rt: &ID2D1RenderTarget, s: &str, x: f32, y: f32, brush: &ID2D1SolidColorBrush) {
         if s.is_empty() {
             return;
         }
@@ -583,10 +568,7 @@ impl Hx {
                     rt.FillRectangle(&rect(a, b, c, d), &res.dim);
                 }
             }
-            if rt
-                .EndDraw(None, None)
-                .is_err_and(|e| e.code() == D2DERR_RECREATE_TARGET)
-            {
+            if rt.end().is_err_and(|e| e.code() == D2DERR_RECREATE_TARGET) {
                 return;
             }
         }
@@ -599,12 +581,7 @@ impl Hx {
         self.view_w = rc.right as f32 * 96.0 / self.dpi;
         self.view_h = rc.bottom as f32 * 96.0 / self.dpi;
         if let Some(r) = &self.res {
-            let _ = unsafe {
-                r.rt.Resize(&D2D_SIZE_U {
-                    width: rc.right.max(1) as u32,
-                    height: rc.bottom.max(1) as u32,
-                })
-            };
+            r.rt.resize(rc.right.max(1) as u32, rc.bottom.max(1) as u32);
         }
         self.scroll_to_row(self.top_row);
     }

@@ -30,6 +30,24 @@ window drawn with Direct2D and DirectWrite, no runtime to install.
 - Profiles by executable name, options and environment variables.
 - `--enable-NAME` and `--disable-NAME` switch view settings and whole
   features on and off; the last one wins (`fast --help`).
+- Archives in the file tree: ZIP (also jar, nupkg, vsix, whl) and tar
+  (also .tar.gz) open as folders; a file inside one opens in a tab and
+  Ctrl+S writes it back into the archive (other entries are copied as they
+  are). Opening an archive shows it in the tree. File > Save As has an
+  Archive field: notes.txt with ZIP is saved as notes.zip holding
+  notes.txt. Indexes are read once per version of the archive, a .tar.gz
+  is unpacked once into a temporary file, entries read lately stay in
+  memory. fast Pro adds 7z, RAR and the other kinds of an installed
+  7-Zip or WinRAR.
+- Drawing: Direct2D on the GPU without waiting for the screen refresh, and
+  highlighting worked out once per line, not on every repaint.
+  `--disable-gpu` draws with the CPU; `--enable-gpu` draws through
+  Direct3D 11 on the GPU the system prefers, `--enable-gpu-igpu` and
+  `--disable-gpu-igpu` on the integrated or the discrete one (Help >
+  About shows which).
+- `.fastrc`: default options, one file beside fast.exe, one in
+  %UserProfile%, one in the current folder (later ones win), for example
+  `--enable-gpu --theme dark`; `--no-config` skips them.
 
 ## Commands without a window
 

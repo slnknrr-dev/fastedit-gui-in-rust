@@ -14,6 +14,7 @@ mod editor;
 pub mod ext;
 mod find;
 mod forms;
+mod gpu;
 mod hexview;
 mod infobar;
 mod preview;
@@ -41,6 +42,9 @@ pub(crate) fn wide(s: &str) -> Vec<u16> {
 /// between help, version and the editor window.
 pub fn main(extensions: &'static ext::Extensions) {
     ext::install(extensions);
+    if let Some(p) = extensions.archives {
+        fast_archive::register(p);
+    }
     let mut argv = std::env::args();
     // The profile comes from argv[0], so a renamed copy or a link works.
     let argv0 = argv.next().unwrap_or_else(|| "fast".into());
@@ -55,6 +59,7 @@ pub fn main(extensions: &'static ext::Extensions) {
         &|k| std::env::var(k).ok(),
         &|p| std::fs::read_to_string(p).ok(),
         default_config.clone(),
+        &rc_files(),
     );
     let name = profile.name();
     match action {
@@ -146,4 +151,18 @@ pub fn console_main(extensions: &'static ext::Extensions) -> i32 {
             2
         }
     }
+}
+
+/// The .fastrc files that exist, least important first: beside the
+/// executable, in %UserProfile%, in the current folder.
+fn rc_files() -> Vec<(PathBuf, String)> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(PathBuf::from));
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    let cwd = std::env::current_dir().ok();
+    fast_core::rc_paths(exe_dir, home, cwd)
+        .into_iter()
+        .filter_map(|p| std::fs::read_to_string(&p).ok().map(|t| (p, t)))
+        .collect()
 }

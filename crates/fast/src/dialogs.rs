@@ -153,6 +153,8 @@ pub struct AboutInfo {
     pub config: String,
     pub env: Vec<String>,
     pub warnings: Vec<String>,
+    /// Where windows are drawn.
+    pub gpu: String,
 }
 
 pub const ABOUT_COMMAND_LINE: i32 = 1001;
@@ -167,7 +169,7 @@ pub fn about(owner: HWND, info: &AboutInfo) -> bool {
     let mut details = format!(
         "Components\n{}\n\n\
          This window\n\
-         Executable: {}\nProfile: {}\nConfig: {}\nEnvironment: {}",
+         Executable: {}\nProfile: {}\nConfig: {}\nEnvironment: {}\nDrawing: {}",
         e.components,
         info.exe,
         info.profile,
@@ -177,6 +179,7 @@ pub fn about(owner: HWND, info: &AboutInfo) -> bool {
         } else {
             info.env.join(", ")
         },
+        info.gpu,
     );
     if !info.warnings.is_empty() {
         details.push_str("\n\nWarnings\n");
@@ -453,7 +456,12 @@ pub fn save_as(
     suggested: Option<&Path>,
     encoding: fast_text::Encoding,
     line_ending: fast_text::LineEnding,
-) -> Option<(PathBuf, fast_text::Encoding, fast_text::LineEnding)> {
+) -> Option<(
+    PathBuf,
+    fast_text::Encoding,
+    fast_text::LineEnding,
+    Option<&'static str>,
+)> {
     use fast_text::{Encoding, LineEnding};
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
@@ -463,6 +471,8 @@ pub fn save_as(
     use windows::core::Interface;
     const ENC: u32 = 2;
     const EOL: u32 = 4;
+    const ARC: u32 = 6;
+    let kinds = fast_archive::kinds();
     unsafe {
         let d: IFileSaveDialog =
             CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -519,6 +529,14 @@ pub fn save_as(
         let _ = c.AddControlItem(EOL, 1, &HSTRING::from(LineEnding::Lf.label()));
         let _ = c.SetSelectedControlItem(EOL, (line_ending == LineEnding::Lf) as u32);
         let _ = c.EndVisualGroup();
+        let _ = c.StartVisualGroup(5, w!("Archive:"));
+        let _ = c.AddComboBox(ARC);
+        let _ = c.AddControlItem(ARC, 0, w!("None"));
+        for (i, k) in kinds.iter().enumerate() {
+            let _ = c.AddControlItem(ARC, i as u32 + 1, &HSTRING::from(k.label));
+        }
+        let _ = c.SetSelectedControlItem(ARC, 0);
+        let _ = c.EndVisualGroup();
         d.Show(Some(owner)).ok()?;
         let item = d.GetResult().ok()?;
         let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
@@ -534,7 +552,11 @@ pub fn save_as(
             Ok(_) => LineEnding::CrLf,
             Err(_) => line_ending,
         };
-        path.map(|p| (PathBuf::from(p), enc, eol))
+        let archive = match c.GetSelectedControlItem(ARC) {
+            Ok(i) if i > 0 => kinds.get(i as usize - 1).map(|k| k.ext),
+            _ => None,
+        };
+        path.map(|p| (PathBuf::from(p), enc, eol, archive))
     }
 }
 

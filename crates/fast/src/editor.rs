@@ -131,8 +131,16 @@ pub(crate) fn dwrite() -> IDWriteFactory {
     })
 }
 
+/// A line as painted lately: its layout and the colors put on it.
+struct Cached {
+    lay: IDWriteTextLayout,
+    /// 0: plain; otherwise the highlighter's state at the line start + 1.
+    /// Painting colors the line again only when this changes.
+    colors: u16,
+}
+
 struct Res {
-    rt: ID2D1HwndRenderTarget,
+    rt: crate::gpu::Target,
     fg: ID2D1SolidColorBrush,
     selection: ID2D1SolidColorBrush,
     line: ID2D1SolidColorBrush,
@@ -172,7 +180,7 @@ struct Ed {
     /// Wrap mode: tops are stale from this line on (usize::MAX: none).
     tops_from: usize,
     /// Layouts of lines painted lately (see `line_layout`).
-    layouts: RefCell<std::collections::HashMap<usize, IDWriteTextLayout>>,
+    layouts: RefCell<std::collections::HashMap<usize, Cached>>,
     /// Highlighter state at the start of each line, valid for this prefix.
     states: Vec<u8>,
     max_w: f32,
@@ -312,8 +320,8 @@ impl Ed {
     /// The layout of a line, kept until the text, font or width changes:
     /// repaints for the caret, selection or scrolling reuse it.
     fn line_layout(&self, line: usize) -> Option<IDWriteTextLayout> {
-        if let Some(l) = self.layouts.borrow().get(&line) {
-            return Some(l.clone());
+        if let Some(c) = self.layouts.borrow().get(&line) {
+            return Some(c.lay.clone());
         }
         let w = if self.wrap {
             self.wrap_width()
@@ -325,7 +333,13 @@ impl Ed {
         if cache.len() >= 1024 {
             cache.clear();
         }
-        cache.insert(line, l.clone());
+        cache.insert(
+            line,
+            Cached {
+                lay: l.clone(),
+                colors: 0,
+            },
+        );
         Some(l)
     }
 
@@ -952,22 +966,16 @@ impl Ed {
         if self.res.is_some() {
             return Some(());
         }
+        // Colored layouts point at the old brushes.
+        self.layouts.get_mut().clear();
         let mut rc = RECT::default();
         unsafe { GetClientRect(self.hwnd, &mut rc) }.ok()?;
-        let props = D2D1_RENDER_TARGET_PROPERTIES {
-            dpiX: self.dpi,
-            dpiY: self.dpi,
-            ..Default::default()
-        };
-        let hp = D2D1_HWND_RENDER_TARGET_PROPERTIES {
-            hwnd: self.hwnd,
-            pixelSize: D2D_SIZE_U {
-                width: rc.right.max(1) as u32,
-                height: rc.bottom.max(1) as u32,
-            },
-            presentOptions: D2D1_PRESENT_OPTIONS_NONE,
-        };
-        let rt = unsafe { d2d().CreateHwndRenderTarget(&props, &hp) }.ok()?;
+        let rt = crate::gpu::Target::new(
+            self.hwnd,
+            rc.right.max(1) as u32,
+            rc.bottom.max(1) as u32,
+            self.dpi,
+        )?;
         let brush = |c: u32| unsafe { rt.CreateSolidColorBrush(&color(c), None) }.ok();
         let l = self.look;
         let toks = TOKS
@@ -1067,12 +1075,27 @@ impl Ed {
                             );
                         }
                     }
-                    // highlighting
-                    if self.highlight && self.lang != Language::Plain {
-                        let st = self.state_at(l);
-                        let (spans, _) = highlight::line(self.lang, self.b().line(l), st);
-                        // The layout may be cached from before an edit that
-                        // changed this line's colors: start from plain text.
+                    // highlighting, only when the line's colors changed: a
+                    // repaint for the caret or scrolling reuses them.
+                    let want: u16 = if self.highlight && self.lang != Language::Plain {
+                        self.state_at(l) as u16 + 1
+                    } else {
+                        0
+                    };
+                    let had = self.layouts.borrow().get(&l).map_or(u16::MAX, |c| c.colors);
+                    if want != had {
+                        if let Some(c) = self.layouts.borrow_mut().get_mut(&l) {
+                            c.colors = want;
+                        }
+                    }
+                    if want != had && (want != 0 || had != 0) {
+                        let st = want.saturating_sub(1) as highlight::State;
+                        let spans = if want == 0 {
+                            Vec::new()
+                        } else {
+                            highlight::line(self.lang, self.b().line(l), st).0
+                        };
+                        // Start from plain text: the old colors may be wrong.
                         let all = DWRITE_TEXT_RANGE {
                             startPosition: 0,
                             length: u32::MAX,
@@ -1159,7 +1182,7 @@ impl Ed {
                     }
                 }
             }
-            let r = rt.EndDraw(None, None);
+            let r = rt.end();
             if r.as_ref()
                 .is_err_and(|e| e.code() == D2DERR_RECREATE_TARGET)
             {
@@ -1176,12 +1199,7 @@ impl Ed {
         self.view_w = self.px_to_dip(rc.right);
         self.view_h = self.px_to_dip(rc.bottom);
         if let Some(r) = &self.res {
-            let _ = unsafe {
-                r.rt.Resize(&D2D_SIZE_U {
-                    width: rc.right.max(1) as u32,
-                    height: rc.bottom.max(1) as u32,
-                })
-            };
+            r.rt.resize(rc.right.max(1) as u32, rc.bottom.max(1) as u32);
         }
         if self.wrap {
             self.relayout();

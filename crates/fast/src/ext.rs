@@ -186,6 +186,8 @@ pub struct Extensions {
     pub export: Option<Export>,
     /// `fast convert IMAGE --to png|ico|bmp`.
     pub convert_image: Option<ConvertImage>,
+    /// More archive kinds in the file tree and Save As (7z, RAR).
+    pub archives: Option<&'static dyn fast_archive::Provider>,
     pub license: Option<License>,
     /// Help → About: the license text and the components.
     pub about: &'static str,
@@ -197,6 +199,7 @@ pub const COMMUNITY: Extensions = Extensions {
     features: &[],
     export: None,
     convert_image: None,
+    archives: None,
     license: None,
     about: "Text and hex editor for Windows.\n© 2026 Yury Slinkin\n\n\
             This program is free software: you can redistribute it and modify it under the terms \

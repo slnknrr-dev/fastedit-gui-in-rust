@@ -871,6 +871,8 @@ impl App {
             .d
             .path
             .as_ref()
+            // A file inside an archive: the folder that holds the archive.
+            .map(|p| fast_archive::split(p).map_or(p.clone(), |(a, _)| a))
             .and_then(|p| p.parent().map(Path::to_path_buf))
             .or_else(|| std::env::current_dir().ok())?;
         Some(fast_tree::find_root(&base).unwrap_or(base))
@@ -1135,7 +1137,8 @@ impl App {
         // Reserved names (nul, con) and long paths work through \\?\ paths.
         let abs = fast_core::path::display(&fast_core::path::absolute(path));
         let path = abs.as_path();
-        let bytes = std::fs::read(fast_core::path::verbatim(path))
+        // An ordinary file, or one inside an archive.
+        let bytes = fast_archive::read_file(path)
             .map_err(|e| format!("Cannot open {}:\n{e}", path.display()))?;
         self.new_doc();
         self.d.path = Some(path.to_path_buf());
@@ -1208,7 +1211,8 @@ impl App {
         } else {
             fast_text::encode(&get_text(self.d.edit), self.d.encoding, self.d.line_ending)
         };
-        std::fs::write(fast_core::path::verbatim(path), bytes)
+        // An ordinary file, or one inside an archive (rewritten).
+        fast_archive::write_file(path, &bytes)
             .map_err(|e| format!("Cannot save {}:\n{e}", path.display()))?;
         if let Some(written) = from_view {
             if let Some((_, v)) = &mut self.d.view {
@@ -1276,6 +1280,7 @@ impl App {
             config: self.config_note.clone(),
             env,
             warnings: self.s.warnings.clone(),
+            gpu: crate::gpu::describe(),
         }
     }
 }
@@ -1456,13 +1461,43 @@ fn save(hwnd: HWND, ask: bool) -> bool {
             None => false,
         };
     }
-    let (path, enc, eol) = match (&current, ask) {
-        (Some(p), false) => (p.clone(), enc, eol),
+    let (mut path, enc, eol, archive) = match (&current, ask) {
+        (Some(p), false) => (p.clone(), enc, eol, None),
         _ => match dialogs::save_as(hwnd, current.as_deref(), enc, eol) {
             Some(x) => x,
             None => return false,
         },
     };
+    // Into an archive: notes.txt with ZIP is notes.zip holding notes.txt
+    // (notes.zip typed: the archive itself, holding the document's name).
+    if let Some(ext) = archive {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let (archive_path, entry) = if name.to_ascii_lowercase().ends_with(&format!(".{ext}")) {
+            let entry = current
+                .as_deref()
+                .and_then(Path::file_name)
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "Untitled.txt".into());
+            (path.clone(), entry)
+        } else {
+            let stem = name
+                .rsplit_once('.')
+                .map_or(name.as_str(), |(s, _)| s)
+                .to_string();
+            (path.with_file_name(format!("{stem}.{ext}")), name)
+        };
+        if let Err(e) = fast_archive::save_into(&archive_path, ext, &entry, b"") {
+            dialogs::error(
+                Some(hwnd),
+                &format!("Cannot save {}:\n{e}", archive_path.display()),
+            );
+            return false;
+        }
+        path = archive_path.join(entry.replace('/', "\\"));
+    }
     if !binary && !hex {
         let lost = with(|a| fast_text::unencodable(&get_text(a.d.edit), enc)).unwrap_or(0);
         if lost > 0 {
@@ -1500,6 +1535,17 @@ Save anyway?",
 }
 
 fn open_path(hwnd: HWND, path: &Path) {
+    // An archive opens in the file tree, as a folder.
+    let abs = fast_core::path::display(&fast_core::path::absolute(path));
+    if ext::enabled("tree") && fast_archive::is_archive(&abs) {
+        with(|a| {
+            a.s.pin = Some(abs.clone());
+            a.s.tree = true;
+            a.sync_menus();
+        });
+        tree::set_root(Some(abs));
+        return;
+    }
     // With tabs: the tab that has the file, or a new one unless this one
     // is empty.
     if tabs_on() {
@@ -2025,6 +2071,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
 // ---------- start ----------
 
 pub fn run(mut s: Settings, default_config: Option<PathBuf>) -> i32 {
+    crate::gpu::set(s.gpu);
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         // COM for the folder picker and shell icons.
@@ -2166,7 +2213,7 @@ pub fn run(mut s: Settings, default_config: Option<PathBuf>) -> i32 {
         layout(hwnd);
 
         if let Some(first) = files.first() {
-            if fast_core::path::verbatim(first).exists() {
+            if fast_archive::exists(first) {
                 open_path(hwnd, first);
             } else {
                 // A new file, as Notepad does: it is created on the first save.
