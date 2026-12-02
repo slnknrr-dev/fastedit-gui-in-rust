@@ -432,6 +432,11 @@ fn zip_now() -> zip::DateTime {
     .unwrap_or_default()
 }
 
+/// An entry name with `/` between folders, none at the ends.
+fn zip_name(n: &str) -> String {
+    n.replace('\\', "/").trim_matches('/').to_string()
+}
+
 fn open_zip(path: &Path) -> Result<zip::ZipArchive<std::fs::File>, String> {
     let f = std::fs::File::open(verbatim(path)).map_err(|e| e.to_string())?;
     zip::ZipArchive::new(f).map_err(|e| format!("not a readable ZIP archive: {e}"))
@@ -575,7 +580,7 @@ impl Provider for Builtin {
                 for i in 0..z.len() {
                     let f = z.by_index_raw(i).map_err(|e| e.to_string())?;
                     out.push(Item {
-                        path: f.name().replace('\\', "/").trim_matches('/').to_string(),
+                        path: zip_name(f.name()),
                         size: f.size(),
                         dir: f.is_dir(),
                         modified: f.last_modified().map(zip_time),
@@ -609,9 +614,11 @@ impl Provider for Builtin {
         match built_of(archive).ok_or("not a ZIP or tar archive")? {
             Built::Zip => {
                 let mut z = open_zip(archive)?;
-                let mut f = z
-                    .by_name(entry)
-                    .map_err(|_| format!("{entry} is not in the archive"))?;
+                // By the normalized name: Windows tools write `docs\a.txt`.
+                let i = (0..z.len())
+                    .find(|&i| z.name_for_index(i).is_some_and(|n| zip_name(n) == entry))
+                    .ok_or_else(|| format!("{entry} is not in the archive"))?;
+                let mut f = z.by_index(i).map_err(|e| e.to_string())?;
                 let mut out = Vec::with_capacity(f.size() as usize);
                 f.read_to_end(&mut out).map_err(|e| e.to_string())?;
                 Ok(out)
@@ -647,7 +654,7 @@ impl Provider for Builtin {
                     // Other entries are copied compressed as they are.
                     for i in 0..z.len() {
                         let f = z.by_index_raw(i).map_err(|e| e.to_string())?;
-                        if f.name().trim_matches('/') == entry {
+                        if zip_name(f.name()) == entry {
                             continue;
                         }
                         w.raw_copy_file(f).map_err(|e| e.to_string())?;
@@ -768,5 +775,28 @@ mod tests {
     #[test]
     fn tar_gz() {
         round_trip("tar.gz");
+    }
+}
+
+#[cfg(test)]
+mod windows_names {
+    use super::*;
+
+    #[test]
+    fn backslashes_in_zip_names() {
+        let a = std::env::temp_dir().join(format!("fast-archive-bs-{}.zip", std::process::id()));
+        {
+            let f = std::fs::File::create(&a).unwrap();
+            let mut w = zip::ZipWriter::new(f);
+            w.start_file("docs\history.md", zip_options()).unwrap();
+            w.write_all(b"old").unwrap();
+            w.finish().unwrap();
+        }
+        let inner = a.join("docs").join("history.md");
+        assert_eq!(read_file(&inner).unwrap(), b"old");
+        write_file(&inner, b"new").unwrap();
+        assert_eq!(read_file(&inner).unwrap(), b"new");
+        assert_eq!(index(&a).unwrap().len(), 1, "replaced, not added");
+        let _ = std::fs::remove_file(&a);
     }
 }
