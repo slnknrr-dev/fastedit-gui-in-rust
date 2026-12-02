@@ -1,104 +1,121 @@
 # fast
 
-A text and hex editor for Windows that starts like Notepad: a native Win32
-window drawn with Direct2D and DirectWrite, no runtime to install.
+**English** · [Русский](README_RU.md) · [ქართული](README_KA.md)
 
-- Open and save with the encoding and line endings kept (UTF-8, UTF-16,
-  Windows-1251, Windows-1252), find and replace, go to line, printing.
-- Syntax highlighting: JavaScript, TypeScript, C and C++ of every standard
-  (with the preprocessor), Rust, Go, Zig, Makefiles, HTML, XML, CSS, JSON,
-  YAML, TOML, INI, nginx mime.types, Markdown, sh, PowerShell, batch files,
-  .gitignore and .npmignore; scripts without an extension by their first
-  line. Line numbers, current line, word wrap, undo and redo, files of
-  hundreds of megabytes.
-- Split view (Ctrl+\) and Markdown preview (Ctrl+Shift+M) with headings,
-  lists, task lists, quotes, tables, code and links.
-- Hex editor (Ctrl+Shift+H): edit, insert and delete bytes in files of any
-  size; binary files open in it by themselves.
-- File tree (Ctrl+B, File > Open Folder): opens at the file's git
-  repository, shows git status in color, grays out ignored files, filters
-  by modified date.
-- Light and dark theme, editor colors, title bar and border colors on
-  Windows 10 and 11, the system Font dialog.
-- Tabs: Ctrl+N or Ctrl+T, Ctrl+W, Ctrl+Tab; files from the command line
-  and drag and drop open as tabs (`--disable-tabs`: one document per
-  window).
-- Paths through `\\?\`: files named `nul` or `con` and paths longer than
-  260 characters open and save without the registry switch.
-- Hex zones: headers, sections and tables of exe, dll, ELF, PNG and ZIP
-  files are tinted; Markdown footnotes in the preview.
-- Profiles by executable name, options and environment variables.
-- `--enable-NAME` and `--disable-NAME` switch view settings and whole
-  features on and off; the last one wins (`fast --help`).
-- Archives in the file tree: ZIP (also jar, nupkg, vsix, whl) and tar
-  (also .tar.gz) open as folders; a file inside one opens in a tab and
-  Ctrl+S writes it back into the archive (other entries are copied as they
-  are). Opening an archive shows it in the tree. File > Save As has an
-  Archive field: notes.txt with ZIP is saved as notes.zip holding
-  notes.txt. Indexes are read once per version of the archive, a .tar.gz
-  is unpacked once into a temporary file, entries read lately stay in
-  memory. fast Pro adds 7z, RAR and the other kinds of an installed
-  7-Zip or WinRAR.
-- Drawing: Direct2D on the GPU without waiting for the screen refresh, and
-  highlighting worked out once per line, not on every repaint.
-  `--disable-gpu` draws with the CPU; `--enable-gpu` draws through
-  Direct3D 11 on the GPU the system prefers, `--enable-gpu-igpu` and
-  `--disable-gpu-igpu` on the integrated or the discrete one (Help >
-  About shows which).
-- `.fastrc`: default options, one file beside fast.exe, one in
-  %UserProfile%, one in the current folder (later ones win), for example
-  `--enable-gpu --theme dark`; `--no-config` skips them.
+A text, code and hex editor for Windows that starts like Notepad and works
+like an IDE's file panel. One native executable: Win32, Direct2D and
+DirectWrite, nothing to install, files of hundreds of megabytes.
 
-## Commands without a window
+![fast with the file tree, git colors and Rust highlighting](docs/screenshots/editor.png)
+
+## Why fast
+
+- **Instant.** A native window, no runtime, no Electron. Opening a 300 MB
+  file takes about half a second.
+- **Notepad habits.** Ctrl+N, Ctrl+S, Find and Replace, Go To, Print; the
+  file's encoding and line endings are kept as they were.
+- **More than Notepad when you want it.** Tabs, file tree with git status,
+  split view, Markdown preview, hex editor, archives as folders.
+- **Also without a window.** `fast check`, `fast parse` and `fast convert`
+  answer in the console.
+
+## What it does
+
+### Code
+
+Highlighting for C and C++ of every standard (with the preprocessor), Rust,
+Go, Zig, JavaScript, TypeScript, HTML, XML, CSS, JSON, YAML, TOML, INI,
+Markdown, Makefiles, sh, PowerShell, batch files, .gitignore and nginx
+mime.types. A script without an extension is recognized by its first line.
+Line numbers, current line, word wrap, undo and redo, tabs.
+
+### Markdown
+
+![Markdown preview with a table and a task list](docs/screenshots/markdown.png)
+
+Ctrl+Shift+M: headings, lists, task lists, tables, code, quotes, links and
+footnotes. Ctrl+\ splits the window into two views of one document.
+
+### Light and dark
+
+![The light theme](docs/screenshots/light.png)
+
+System, light or dark theme; editor colors and the font of your choice; on
+Windows 11 the title bar and border colors too.
+
+### Hex
+
+![A PNG file in the hex editor, its parts tinted](docs/screenshots/hex.png)
+
+Binary files open in the hex editor by themselves: edit, insert and delete
+bytes in files of any size. Headers, sections and tables of exe, dll, ELF,
+PNG and ZIP files are tinted.
+
+### File tree and archives
+
+![A file inside a ZIP archive, opened from the tree](docs/screenshots/archive.png)
+
+Ctrl+B or File > Open Folder: the tree opens at the file's git repository,
+colors files by git status, grays out ignored ones and filters by date.
+ZIP and tar archives open like folders: a file inside opens in a tab and
+Ctrl+S writes it back into the archive. File > Save As can put the document
+straight into a new archive.
+
+### In the console
+
+![fast check, fast parse and fast convert in cmd](docs/screenshots/cli.png)
 
 ```powershell
-fast check build.rs package.json logo.png    # what each file is, and its problems
-fast parse package.json "scripts>build"      # a value by path
-fast parse page.html "div.item > a@href"     # elements by CSS-like selector
-fast convert Cargo.toml --to json            # json, yaml, toml, xml
+fast check build.rs package.json logo.png     # what each file is, and its problems
+fast parse package.json "scripts>build"       # a value by path
+fast parse page.html "div.item > a@href"      # elements by CSS selector
+fast convert Cargo.toml --to json             # json, yaml, toml, xml
 fast convert README.md --to html -o README.html
 fast convert notes.txt --encoding utf-8 --eol lf -o notes.txt
 ```
 
-- `check`: binary files by signature (image sizes, damaged PNG chunks,
-  executable machine and subsystem, cut-off ZIP and PDF files); text by
-  encoding, line endings and language (by name, by its first line, or by
-  trying every highlighter). JSON, TOML, YAML and XML are parsed fully;
-  code gets a lexical check: unclosed strings, comments and brackets.
-- `parse`: a path `some>path>0>value` in JSON, YAML and TOML (`*` for every
-  child, `-1` for the last item); a selector in XML and HTML ending in
-  `@attr`, `::text` or `::html`. Strings print as they are; `--json` prints
-  JSON literals, `--ascii-only` escapes everything outside ASCII.
-- Exit codes: 0 done, 1 problems found or nothing matched, 2 an error.
-  `-` reads standard input.
+`check` names binary files by their signature (image sizes, damaged PNG
+chunks, executable machine), and text files by encoding, line endings and
+language; JSON, TOML, YAML and XML are parsed fully, code gets a lexical
+check. Exit codes: 0 done, 1 problems found or nothing matched, 2 an error.
 
-`fast.exe` is a window program: a console does not wait for it. The build
-also makes `fastc.exe`, a console program: copy it next to `fast.exe` as
-`fast.com`, and `fast check …` in cmd or PowerShell runs there (`.com`
-comes before `.exe`) and waits; `fast FILE` still opens the window.
+Copy `fastc.exe` next to `fast.exe` as `fast.com`: then `fast …` in cmd or
+PowerShell runs in the console and waits, while `fast FILE` still opens the
+window.
 
-## Editions
+## Your way
 
-This repository is **fast Community**, free software under the GNU Affero
-General Public License v3.0 or later. See [LICENSE](LICENSE).
-
-**fast Pro** is a commercial edition on the same core. It adds the calc
-preview, notes (KeePass and CherryTree), the image editor, git time travel
-and single-file export. In fast Community these items are in the menus and
-explain where to get them.
-
-## Profiles
-
-Copy or rename `fast.exe`:
-
-| Name | Behaviour |
-|------|-----------|
+| Executable name | Behaviour |
+|-----------------|-----------|
 | `fast` | Plain editor. Reads no config, saves nothing. |
 | `fcode` | fast + file tree + highlighting |
 | `fnote` | Notes mode |
 | `slow` | Reads `%APPDATA%\fast\config.toml` |
 
-`fast --help` lists all options and environment variables.
+Copy or rename `fast.exe` to choose. Options, environment variables and
+`.fastrc` files (beside fast.exe, in your profile folder, in the current
+folder) set the rest: `--theme dark`, `--font "Cascadia Mono:11"`,
+`--enable-NAME` and `--disable-NAME` for views and features,
+`--disable-gpu` to draw with the CPU. `fast --help` lists everything.
+
+## Editions
+
+| | fast Community | fast Pro |
+|---|:---:|:---:|
+| Text, code, hex, Markdown, tabs, split view | ✓ | ✓ |
+| File tree with git, ZIP and tar archives | ✓ | ✓ |
+| `fast check`, `parse`, `convert` | ✓ | ✓ |
+| 7z, RAR and other archives (with 7-Zip, WinRAR) | | ✓ |
+| Calc preview: sums, currencies, dates | | ✓ |
+| Notes: KeePass databases, CherryTree documents | | ✓ |
+| Image editor: ICO and PNG; image conversion | | ✓ |
+| Git time travel: a file's history, restore a version | | ✓ |
+| Single-file export to Markdown or HTML | | ✓ |
+| License | AGPL-3.0-or-later | commercial, 30-day trial |
+
+This repository is **fast Community**, free software under the GNU Affero
+General Public License v3.0 or later ([LICENSE](LICENSE)). In fast Community
+the Pro items are in the menus and say where to get them.
 
 ## Build
 
@@ -112,4 +129,9 @@ Rust 1.85 or later, Windows 10 or later.
   cargo +stable-x86_64-pc-windows-gnu build --release
   ```
 
-Tests: `cargo test --workspace`.
+The build makes `target\release\fast.exe` and `fastc.exe`.
+Tests: `cargo test --workspace`. Contributions: [CONTRIBUTING.md](CONTRIBUTING.md).
+
+---
+
+Yury Slinkin · [slnknrr.xyz](https://slnknrr.xyz)
