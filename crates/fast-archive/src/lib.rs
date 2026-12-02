@@ -788,7 +788,7 @@ mod windows_names {
         {
             let f = std::fs::File::create(&a).unwrap();
             let mut w = zip::ZipWriter::new(f);
-            w.start_file("docs\history.md", zip_options()).unwrap();
+            w.start_file(r"docs\history.md", zip_options()).unwrap();
             w.write_all(b"old").unwrap();
             w.finish().unwrap();
         }
