@@ -132,6 +132,18 @@ Rust 1.85 or later, Windows 10 or later.
 The build makes `target\release\fast.exe` and `fastc.exe`.
 Tests: `cargo test --workspace`. Contributions: [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## For developers
+
+How fast is built and tested, with the numbers and the traps:
+
+- [TEXTEDITOR_RUST_RND.md](TEXTEDITOR_RUST_RND.md): design and decisions
+  (Win32 in Rust, text storage, drawing, the GPU findings, editions, archives)
+- [TEXTEDITOR_RUST_XP.md](TEXTEDITOR_RUST_XP.md): experience: toolchains,
+  Win32 traps, what paid off
+- [TEXTEDITOR_QA_RND.md](TEXTEDITOR_QA_RND.md): how it is tested: model tests,
+  interop with real programs, UI scenarios without a framework, measuring
+- [TEXTEDITOR_QA_XP.md](TEXTEDITOR_QA_XP.md): lessons from testing
+
 ---
 
 Yury Slinkin · [slnknrr.xyz](https://slnknrr.xyz)

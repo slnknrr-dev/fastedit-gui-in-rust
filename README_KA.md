@@ -139,6 +139,20 @@ Rust 1.85 ან უფრო ახალი, Windows 10 ან უფრო �
 აწყობა ქმნის `target\release\fast.exe`-სა და `fastc.exe`-ს.
 ტესტები: `cargo test --workspace`. როგორ დავეხმაროთ: [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## დეველოპერებისთვის
+
+როგორ არის აგებული და როგორ ტესტირდება fast, ციფრებითა და ხაფანგებით:
+
+- [TEXTEDITOR_RUST_KA_RND.md](TEXTEDITOR_RUST_KA_RND.md): აგებულება და
+  გადაწყვეტილებები (Win32 Rust-ზე, ტექსტის შენახვა, ხატვა, დასკვნები GPU-ზე,
+  გამოცემები, არქივები)
+- [TEXTEDITOR_RUST_KA_XP.md](TEXTEDITOR_RUST_KA_XP.md): გამოცდილება:
+  ხელსაწყოები, Win32-ის ხაფანგები, რამ გაამართლა
+- [TEXTEDITOR_QA_KA_RND.md](TEXTEDITOR_QA_KA_RND.md): როგორ ტესტირდება:
+  ტესტები მოდელთან, თავსებადობა ნამდვილ პროგრამებთან, UI-სცენარები
+  ფრეიმვორკის გარეშე, გაზომვები
+- [TEXTEDITOR_QA_KA_XP.md](TEXTEDITOR_QA_KA_XP.md): ტესტირების გაკვეთილები
+
 ---
 
 იური სლინკინი · [slnknrr.xyz](https://slnknrr.xyz)

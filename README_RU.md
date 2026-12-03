@@ -135,6 +135,19 @@ Rust 1.85 или новее, Windows 10 или новее.
 Сборка даёт `target\release\fast.exe` и `fastc.exe`.
 Тесты: `cargo test --workspace`. Как помочь проекту: [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Для разработчиков
+
+Как устроен и как тестируется fast, с цифрами и ловушками:
+
+- [TEXTEDITOR_RUST_RU_RND.md](TEXTEDITOR_RUST_RU_RND.md): устройство и решения
+  (Win32 на Rust, хранение текста, отрисовка, выводы про GPU, издания, архивы)
+- [TEXTEDITOR_RUST_RU_XP.md](TEXTEDITOR_RUST_RU_XP.md): опыт: тулчейны,
+  ловушки Win32, что окупилось
+- [TEXTEDITOR_QA_RU_RND.md](TEXTEDITOR_QA_RU_RND.md): как тестируется: тесты
+  против модели, совместимость с настоящими программами, UI-сценарии без
+  фреймворка, замеры
+- [TEXTEDITOR_QA_RU_XP.md](TEXTEDITOR_QA_RU_XP.md): уроки тестирования
+
 ---
 
 Юрий Слинкин · [slnknrr.xyz](https://slnknrr.xyz)
