@@ -136,13 +136,13 @@ Tests: `cargo test --workspace`. Contributions: [CONTRIBUTING.md](CONTRIBUTING.m
 
 How fast is built and tested, with the numbers and the traps:
 
-- [TEXTEDITOR_RUST_RND.md](TEXTEDITOR_RUST_RND.md): design and decisions
+- [TEXTEDITOR_RUST_RND.md](https://github.com/slnknrr-dev/fastedit-gui-in-rust/blob/main/TEXTEDITOR_RUST_RND.md): design and decisions
   (Win32 in Rust, text storage, drawing, the GPU findings, editions, archives)
-- [TEXTEDITOR_RUST_XP.md](TEXTEDITOR_RUST_XP.md): experience: toolchains,
+- [TEXTEDITOR_RUST_XP.md](https://github.com/slnknrr-dev/fastedit-gui-in-rust/blob/main/TEXTEDITOR_RUST_XP.md): experience: toolchains,
   Win32 traps, what paid off
-- [TEXTEDITOR_QA_RND.md](TEXTEDITOR_QA_RND.md): how it is tested: model tests,
+- [TEXTEDITOR_QA_RND.md](https://github.com/slnknrr-dev/fastedit-gui-in-rust/blob/main/TEXTEDITOR_QA_RND.md): how it is tested: model tests,
   interop with real programs, UI scenarios without a framework, measuring
-- [TEXTEDITOR_QA_XP.md](TEXTEDITOR_QA_XP.md): lessons from testing
+- [TEXTEDITOR_QA_XP.md](https://github.com/slnknrr-dev/fastedit-gui-in-rust/blob/main/TEXTEDITOR_QA_XP.md): lessons from testing
 
 ---
 

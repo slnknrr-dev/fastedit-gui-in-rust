@@ -139,14 +139,14 @@ Rust 1.85 или новее, Windows 10 или новее.
 
 Как устроен и как тестируется fast, с цифрами и ловушками:
 
-- [TEXTEDITOR_RUST_RU_RND.md](TEXTEDITOR_RUST_RU_RND.md): устройство и решения
+- [TEXTEDITOR_RUST_RU_RND.md](https://github.com/slnknrr-dev/fastedit-gui-in-rust/blob/main/TEXTEDITOR_RUST_RU_RND.md): устройство и решения
   (Win32 на Rust, хранение текста, отрисовка, выводы про GPU, издания, архивы)
-- [TEXTEDITOR_RUST_RU_XP.md](TEXTEDITOR_RUST_RU_XP.md): опыт: тулчейны,
+- [TEXTEDITOR_RUST_RU_XP.md](https://github.com/slnknrr-dev/fastedit-gui-in-rust/blob/main/TEXTEDITOR_RUST_RU_XP.md): опыт: тулчейны,
   ловушки Win32, что окупилось
-- [TEXTEDITOR_QA_RU_RND.md](TEXTEDITOR_QA_RU_RND.md): как тестируется: тесты
+- [TEXTEDITOR_QA_RU_RND.md](https://github.com/slnknrr-dev/fastedit-gui-in-rust/blob/main/TEXTEDITOR_QA_RU_RND.md): как тестируется: тесты
   против модели, совместимость с настоящими программами, UI-сценарии без
   фреймворка, замеры
-- [TEXTEDITOR_QA_RU_XP.md](TEXTEDITOR_QA_RU_XP.md): уроки тестирования
+- [TEXTEDITOR_QA_RU_XP.md](https://github.com/slnknrr-dev/fastedit-gui-in-rust/blob/main/TEXTEDITOR_QA_RU_XP.md): уроки тестирования
 
 ---
 
