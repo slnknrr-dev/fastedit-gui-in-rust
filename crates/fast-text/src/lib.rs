@@ -515,7 +515,7 @@ impl Language {
                 Language::Plain => None,
                 l => Some(l),
             })
-            .or_else(|| match n.as_str() {
+            .or(match n.as_str() {
                 "javascript" => Some(Language::JavaScript),
                 "typescript" => Some(Language::TypeScript),
                 "golang" => Some(Language::Go),

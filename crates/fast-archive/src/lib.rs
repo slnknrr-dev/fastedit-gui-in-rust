@@ -152,11 +152,13 @@ fn stamp(path: &Path) -> Option<(u64, SystemTime)> {
 }
 
 type Stamp = (u64, SystemTime);
+/// (archive, entry) → when the archive was read, the bytes.
+type EntryCache = HashMap<(PathBuf, String), (Stamp, Arc<Vec<u8>>)>;
 
 struct Caches {
     index: HashMap<PathBuf, (Stamp, Arc<Vec<Item>>)>,
     /// Entries read lately: (archive, entry) → bytes; about 64 MB at most.
-    data: HashMap<(PathBuf, String), (Stamp, Arc<Vec<u8>>)>,
+    data: EntryCache,
     data_bytes: usize,
 }
 

@@ -926,7 +926,6 @@ fn dq_string(l: &mut Lexer, s: usize, ps: bool, end: &str) -> bool {
             l.i += 2;
         } else if c == '$' {
             let v = l.i;
-            l.i = v;
             l.push(from, Tok::String);
             if !variable(l, ps) {
                 l.i = v + 1;

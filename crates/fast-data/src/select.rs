@@ -400,10 +400,7 @@ fn matches_compound(c: &Compound, e: &Elem, pos: (usize, usize), html: bool) -> 
             return false;
         }
     }
-    if c.last && pos.0 + 1 != pos.1 {
-        return false;
-    }
-    true
+    !(c.last && pos.0 + 1 != pos.1)
 }
 
 /// Does element `i` match `cx`, checked right to left.

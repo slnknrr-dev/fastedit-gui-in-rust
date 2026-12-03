@@ -208,7 +208,7 @@ impl Tree {
                 &e.name,
                 Node {
                     path: e.path,
-                    is_dir: is_dir,
+                    is_dir,
                     loaded: false,
                     status,
                 },

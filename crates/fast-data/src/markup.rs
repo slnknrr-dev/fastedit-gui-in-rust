@@ -546,10 +546,7 @@ pub fn parse_html(text: &str) -> Document {
         } else if c.starts("<") && c.rest()[1..].starts_with(|ch: char| ch.is_ascii_alphabetic()) {
             c.i += 1;
             let name = c.name().to_ascii_lowercase();
-            let (attrs, self_closed) = match attributes(&mut c, false) {
-                Ok(x) => x,
-                Err(_) => (Vec::new(), false),
-            };
+            let (attrs, self_closed) = attributes(&mut c, false).unwrap_or_default();
             while stack.len() > 1 && implied(&name, &stack.last().unwrap().name) {
                 close_top(&mut stack);
             }
@@ -584,8 +581,8 @@ pub fn parse_html(text: &str) -> Document {
         } else {
             let r = c.rest();
             // A '<' that starts no tag is text too.
-            let end = if r.starts_with('<') {
-                r[1..].find('<').map_or(r.len(), |k| k + 1)
+            let end = if let Some(after) = r.strip_prefix('<') {
+                after.find('<').map_or(r.len(), |k| k + 1)
             } else {
                 r.find('<').unwrap_or(r.len())
             };
