@@ -1,0 +1,12 @@
+[package]
+name = "fast-ui-model"
+description = "What fast's commands show, for the window and for the console: the vocabulary and the wire format between fastw.exe and fast.exe"
+license = "AGPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
