@@ -1,0 +1,24 @@
+[package]
+name = "fast-sign"
+description = "Release signatures of fast: a signature at the end of fastw.exe, a signed SHA256SUMS, and the fast-sign tool that makes them"
+license = "AGPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "fast-sign"
+path = "src/main.rs"
+required-features = ["tool"]
+
+[features]
+# The signing tool: makes keys and signatures. The library alone only verifies.
+tool = ["dep:getrandom"]
+
+[dependencies]
+ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
+sha2 = { version = "0.10", default-features = false }
+getrandom = { version = "0.2", optional = true }
