@@ -935,3 +935,145 @@ pub fn goto_offset(owner: HWND, max: usize) -> Option<usize> {
     );
     ok.then(|| GOTO_RESULT.get())
 }
+
+// ---------- questions of a command ----------
+
+struct AskForm {
+    asks: Vec<fast_ui_model::Ask>,
+}
+
+thread_local! {
+    static ASK_RESULT: RefCell<Vec<Option<String>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Control ids: the field of question `i` is `ASK_BASE + 2 * i`, its
+/// Browse button the next one.
+const ASK_BASE: i32 = 200;
+const ASK_ROW: i32 = 58;
+
+fn ask_dialog(owner: HWND, a: &fast_ui_model::Ask, current: &str) -> Option<String> {
+    let save = matches!(a.kind, fast_ui_model::Kind::Path { save: true });
+    let p = if save {
+        let suggested = std::path::PathBuf::from(if current.is_empty() {
+            a.default.clone().unwrap_or_default()
+        } else {
+            current.to_string()
+        });
+        let ext = suggested
+            .extension()
+            .map(|e| e.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        crate::dialogs::save_file(owner, &suggested, "All files (*.*)\0*.*\0", &ext)
+    } else {
+        crate::dialogs::open_file(owner)
+    };
+    p.map(|p| p.display().to_string())
+}
+
+impl Form for AskForm {
+    fn build(&mut self, b: &Builder) {
+        let mut y = 12;
+        let mut first = HWND::default();
+        for (i, a) in self.asks.iter().enumerate() {
+            let id = ASK_BASE + 2 * i as i32;
+            let label = if a.required {
+                a.label.clone()
+            } else {
+                format!("{} (optional)", a.label)
+            };
+            b.label(&label.replace('&', "&&"), (12, y, 376, 20), -1);
+            let def = a.default.clone().unwrap_or_default();
+            let h = match &a.kind {
+                fast_ui_model::Kind::Choice(v) => {
+                    let items: Vec<&str> = v.iter().map(String::as_str).collect();
+                    let h = b.combo(&items, (12, y + 22, 376, 240), id);
+                    let sel = v.iter().position(|c| *c == def).unwrap_or(0);
+                    unsafe { SendMessageW(h, CB_SETCURSEL, Some(WPARAM(sel)), None) };
+                    h
+                }
+                fast_ui_model::Kind::Text => b.edit(&def, (12, y + 22, 376, 24), id, 0),
+                fast_ui_model::Kind::Path { .. } => {
+                    let h = b.edit(&def, (12, y + 22, 290, 24), id, 0);
+                    b.button("Browse…", (310, y + 21, 78, 26), id + 1, false);
+                    h
+                }
+            };
+            if i == 0 {
+                first = h;
+            }
+            y += ASK_ROW;
+        }
+        b.button("OK", (232, y + 4, 75, 26), IDOK.0, true);
+        b.button("Cancel", (313, y + 4, 75, 26), IDCANCEL.0, false);
+        let _ = unsafe { SetFocus(Some(first)) };
+    }
+
+    fn command(&mut self, hwnd: HWND, id: i32, _: u32) -> Option<bool> {
+        if id == IDCANCEL.0 {
+            return Some(false);
+        }
+        if id > ASK_BASE && (id - ASK_BASE) % 2 == 1 {
+            let i = ((id - ASK_BASE) / 2) as usize;
+            let field = item(hwnd, id - 1);
+            if let Some(p) = ask_dialog(hwnd, &self.asks[i], &text_of(field)) {
+                let _ = unsafe { SetWindowTextW(field, &HSTRING::from(p)) };
+            }
+            return None;
+        }
+        if id != IDOK.0 {
+            return None;
+        }
+        let mut out = Vec::with_capacity(self.asks.len());
+        for (i, a) in self.asks.iter().enumerate() {
+            let h = item(hwnd, ASK_BASE + 2 * i as i32);
+            let v = match &a.kind {
+                fast_ui_model::Kind::Choice(v) => {
+                    let sel = unsafe { SendMessageW(h, CB_GETCURSEL, None, None) }.0;
+                    usize::try_from(sel).ok().and_then(|s| v.get(s).cloned())
+                }
+                _ => Some(text_of(h).trim().to_string()).filter(|s| !s.is_empty()),
+            };
+            if a.required && v.is_none() {
+                unsafe {
+                    MessageBoxW(
+                        Some(hwnd),
+                        &HSTRING::from(format!("{} is needed.", a.label)),
+                        w!("fast"),
+                        MB_OK | MB_ICONWARNING,
+                    )
+                };
+                let _ = unsafe { SetFocus(Some(h)) };
+                return None;
+            }
+            out.push(v);
+        }
+        ASK_RESULT.with(|r| *r.borrow_mut() = out);
+        Some(true)
+    }
+}
+
+/// A command's questions over `owner`. A single file question is the
+/// system Open or Save dialog; anything else, one form. `None`: cancelled.
+/// Cancelling an optional Save dialog answers "not given" (the command
+/// then shows its result in the window instead of saving it).
+pub fn ask(owner: HWND, title: &str, asks: &[fast_ui_model::Ask]) -> Option<Vec<Option<String>>> {
+    if let [a] = asks {
+        if matches!(a.kind, fast_ui_model::Kind::Path { .. }) {
+            return match ask_dialog(owner, a, "") {
+                Some(p) => Some(vec![Some(p)]),
+                None if !a.required => Some(vec![None]),
+                None => None,
+            };
+        }
+    }
+    let height = 12 + ASK_ROW * asks.len() as i32 + 42;
+    let ok = run(
+        owner,
+        title,
+        (400, height),
+        Box::new(AskForm {
+            asks: asks.to_vec(),
+        }),
+    );
+    ok.then(|| ASK_RESULT.with(|r| r.take()))
+}

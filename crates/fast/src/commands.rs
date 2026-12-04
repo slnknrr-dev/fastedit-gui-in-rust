@@ -1,18 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Commands without a window: `check`, `parse`, `convert`.
+//! The commands: `check`, `parse`, `convert`.
+//!
+//! A command does the work and tells a [`Ui`] what happens; it never draws.
+//! fastw.exe shows the events as windows, fast.exe in the console (see
+//! fast-ui-model). What a command still needs (the target format, a file)
+//! it asks with a form: a window shows every question, a console only the
+//! required ones and only to a person.
 //!
 //! Exit codes: 0 done, 1 a negative answer (problems found, nothing
-//! matched), 2 an error (bad arguments, a file that cannot be read).
+//! matched), 2 an error (bad arguments, a file that cannot be read,
+//! cancelled).
 
-use std::io::{Read, Write};
 use std::path::Path;
 
 use fast_data::{Format, Value, json, markup, path, select};
 use fast_text::{Encoding, Language, LineEnding};
-
-const OK: i32 = 0;
-const NO: i32 = 1;
-const FAIL: i32 = 2;
+use fast_ui_model::{Ask, FAIL, Kind, NO, OK, Ui, UiExt, Unit};
 
 /// Arguments: positionals and `--name value` / `--flag` options.
 struct Args {
@@ -69,16 +72,43 @@ impl Args {
     }
 }
 
-fn read(file: &str) -> Result<Vec<u8>, String> {
-    if file == "-" {
-        let mut b = Vec::new();
-        std::io::stdin()
-            .read_to_end(&mut b)
-            .map_err(|e| format!("standard input: {e}"))?;
-        return Ok(b);
+/// Why a command stopped early.
+enum Stop {
+    Error(String),
+    Cancelled,
+}
+
+impl From<String> for Stop {
+    fn from(s: String) -> Stop {
+        Stop::Error(s)
     }
+}
+
+impl From<&str> for Stop {
+    fn from(s: &str) -> Stop {
+        Stop::Error(s.into())
+    }
+}
+
+type Res<T> = Result<T, Stop>;
+
+fn read(ui: &mut dyn Ui, file: &str) -> Res<Vec<u8>> {
+    if file == "-" {
+        return Ok(ui.read_input());
+    }
+    let p = fast_core::path::verbatim(&fast_core::path::absolute(Path::new(file)));
+    let total = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+    ui.progress(0, total, Unit::Bytes);
+    let b = std::fs::read(&p).map_err(|e| format!("{file}: {e}"))?;
+    ui.progress(b.len() as u64, total.max(b.len() as u64), Unit::Bytes);
+    Ok(b)
+}
+
+fn write(ui: &mut dyn Ui, file: &str, data: &[u8]) -> Res<()> {
     let p = fast_core::path::absolute(Path::new(file));
-    std::fs::read(fast_core::path::verbatim(&p)).map_err(|e| format!("{file}: {e}"))
+    std::fs::write(fast_core::path::verbatim(&p), data).map_err(|e| format!("{file}: {e}"))?;
+    ui.wrote(&p.display().to_string());
+    Ok(())
 }
 
 fn ext_of(file: &str) -> String {
@@ -88,31 +118,87 @@ fn ext_of(file: &str) -> String {
         .unwrap_or_default()
 }
 
-fn out(s: &str) {
-    let mut o = std::io::stdout().lock();
-    let _ = o.write_all(s.as_bytes());
-    let _ = o.flush();
+fn name_of(file: &str) -> String {
+    if file == "-" {
+        return "standard input".into();
+    }
+    Path::new(file)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| file.to_string())
 }
 
-fn err(s: &str) {
-    let mut e = std::io::stderr().lock();
-    let _ = writeln!(e, "{s}");
+fn ask(
+    id: &str,
+    label: &str,
+    flag: &str,
+    kind: Kind,
+    default: Option<String>,
+    required: bool,
+) -> Ask {
+    Ask {
+        id: id.into(),
+        label: label.into(),
+        flag: flag.into(),
+        kind,
+        default,
+        required,
+    }
 }
 
-pub fn run(cmd: &str, args: &[String]) -> i32 {
+/// One question; `Ok(None)`: not answered.
+fn ask_one(ui: &mut dyn Ui, a: Ask) -> Res<Option<String>> {
+    let answers = ui.form(vec![a]).ok_or(Stop::Cancelled)?;
+    Ok(answers
+        .into_iter()
+        .next()
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty()))
+}
+
+/// The files of a command, asked for when none are named.
+fn files_or_ask(ui: &mut dyn Ui, pos: &[String], usage: &str) -> Res<Vec<String>> {
+    if !pos.is_empty() {
+        return Ok(pos.to_vec());
+    }
+    let a = ask(
+        "file",
+        "File",
+        "FILE",
+        Kind::Path { save: false },
+        None,
+        true,
+    );
+    match ask_one(ui, a)? {
+        Some(f) => Ok(vec![f]),
+        None => Err(Stop::Error(usage.into())),
+    }
+}
+
+/// Run a command; returns the exit code.
+pub fn run(cmd: &str, args: &[String], ui: &mut dyn Ui) -> i32 {
     let r = match cmd {
-        "check" => check(args),
-        "parse" => parse(args),
-        "convert" => convert(args),
-        _ => Err(format!("unknown command {cmd}")),
+        "check" => check(args, ui),
+        "parse" => parse(args, ui),
+        "convert" => convert(args, ui),
+        _ => Err(Stop::Error(format!("unknown command {cmd}"))),
     };
     match r {
         Ok(code) => code,
-        Err(e) => {
-            err(&format!("fast {cmd}: {e}"));
+        Err(Stop::Error(e)) => {
+            ui.error(&format!("fast {cmd}: {e}"));
             FAIL
         }
+        Err(Stop::Cancelled) => FAIL,
     }
+}
+
+/// Show a page of text (help, version) as data.
+pub fn page(ui: &mut dyn Ui, title: &str, text: &str) -> i32 {
+    ui.title(title);
+    ui.data(text.as_bytes());
+    OK
 }
 
 // ---------- check ----------
@@ -202,34 +288,37 @@ fn problems(lang: Language, text: &str, lenient_json: bool) -> Vec<(usize, usize
     }
 }
 
-fn check(args: &[String]) -> Result<i32, String> {
+fn check(args: &[String], ui: &mut dyn Ui) -> Res<i32> {
     let a = Args::parse(args, &["--as"])?;
     if let Some(u) = a.unknown(&["--as", "--quiet", "-q"]) {
-        return Err(format!("unknown option {u}"));
-    }
-    if a.pos.is_empty() {
-        return Err("name the files to check: fast check FILE...".into());
+        return Err(format!("unknown option {u}").into());
     }
     let forced = match a.value("--as") {
         Some(n) => Some(Language::from_name(n).ok_or(format!("unknown language {n}"))?),
         None => None,
     };
+    let files = files_or_ask(ui, &a.pos, "name the files to check: fast check FILE...")?;
+    ui.title(&match files.as_slice() {
+        [f] => format!("Check {}", name_of(f)),
+        v => format!("Check {} files", v.len()),
+    });
     let quiet = a.flag("--quiet") || a.flag("-q");
     let mut code = OK;
     let mut report = String::new();
-    for file in &a.pos {
+    for file in &files {
         let label = if file == "-" {
             "<stdin>"
         } else {
             file.as_str()
         };
-        let bytes = match read(file) {
+        let bytes = match read(ui, file) {
             Ok(b) => b,
-            Err(e) => {
-                err(&e);
+            Err(Stop::Error(e)) => {
+                ui.error(&e);
                 code = FAIL;
                 continue;
             }
+            Err(s) => return Err(s),
         };
         let mut found: Vec<String> = Vec::new();
         let summary;
@@ -298,7 +387,9 @@ fn check(args: &[String]) -> Result<i32, String> {
             code = NO;
         }
     }
-    out(&report);
+    if !report.is_empty() {
+        ui.data(report.as_bytes());
+    }
     Ok(code)
 }
 
@@ -370,25 +461,45 @@ fn parse_value(file: &str, text: &str, format: Format) -> Result<Value, String> 
     r.map_err(|e| format!("{file}:{e}"))
 }
 
-fn parse(args: &[String]) -> Result<i32, String> {
+fn parse(args: &[String], ui: &mut dyn Ui) -> Res<i32> {
     let a = Args::parse(args, &["--as"])?;
     if let Some(u) = a.unknown(&["--as", "--json", "--ascii-only", "--no-escape"]) {
-        return Err(format!("unknown option {u}"));
+        return Err(format!("unknown option {u}").into());
     }
-    let (file, query) = match a.pos.as_slice() {
-        [f] => (f.as_str(), None),
-        [f, q] => (f.as_str(), Some(q.as_str())),
-        [] => return Err("usage: fast parse FILE [QUERY]".into()),
-        _ => return Err("too many arguments: put a QUERY with spaces in quotes".into()),
+    if a.pos.len() > 2 {
+        return Err("too many arguments: put a QUERY with spaces in quotes".into());
+    }
+    let file = files_or_ask(
+        ui,
+        &a.pos[..a.pos.len().min(1)],
+        "usage: fast parse FILE [QUERY]",
+    )?
+    .remove(0);
+    let query = match a.pos.get(1) {
+        Some(q) => Some(q.clone()),
+        // Only a window asks: the console reads the whole document.
+        None => ask_one(
+            ui,
+            ask(
+                "query",
+                "Path (a>b>0) or selector (div.item > a@href); empty: the whole document",
+                "QUERY",
+                Kind::Text,
+                None,
+                false,
+            ),
+        )?,
     };
+    let query = query.as_deref();
+    ui.title(&format!("Parse {}", name_of(&file)));
     let o = Show {
         json: a.flag("--json"),
         ascii: a.flag("--ascii-only"),
         raw: a.flag("--no-escape"),
     };
-    let bytes = read(file)?;
+    let bytes = read(ui, &file)?;
     let text = text_of(&bytes).text;
-    let format = format_of(file, &text, a.value("--as"))?;
+    let format = format_of(&file, &text, a.value("--as"))?;
     let mut lines: Vec<String> = Vec::new();
     match (format, query) {
         (Format::Xml | Format::Html, Some(q)) => {
@@ -406,7 +517,7 @@ fn parse(args: &[String]) -> Result<i32, String> {
             );
         }
         (f, q) => {
-            let v = parse_value(file, &text, f)?;
+            let v = parse_value(&file, &text, f)?;
             lines.extend(
                 path::query(&v, q.unwrap_or(""))
                     .into_iter()
@@ -415,7 +526,7 @@ fn parse(args: &[String]) -> Result<i32, String> {
         }
     }
     if lines.is_empty() {
-        err(&format!(
+        ui.error(&format!(
             "fast parse: nothing matches {}",
             query.unwrap_or("")
         ));
@@ -423,7 +534,7 @@ fn parse(args: &[String]) -> Result<i32, String> {
     }
     let mut s = lines.join("\n");
     s.push('\n');
-    out(&s);
+    ui.data(s.as_bytes());
     Ok(OK)
 }
 
@@ -439,6 +550,8 @@ fn encoding_named(n: &str) -> Option<Encoding> {
         _ => None,
     }
 }
+
+const ENCODINGS: [&str; 5] = ["utf-8", "utf-8-bom", "utf-16le", "cp1251", "cp1252"];
 
 /// Markdown as an HTML page, as the preview shows it.
 fn markdown_html(md: &str, title: &str) -> String {
@@ -462,48 +575,165 @@ fn markdown_html(md: &str, title: &str) -> String {
 }
 
 const IMAGES: [&str; 3] = ["png", "ico", "bmp"];
+/// The answer that keeps the format and changes only encoding or line ends.
+const SAME: &str = "same format";
 
-fn convert(args: &[String]) -> Result<i32, String> {
+/// What a file can become, best guess first.
+fn targets(file: &str, bytes: &[u8]) -> Vec<String> {
+    let ext = ext_of(file);
+    if fast_hex::detect(bytes).is_some_and(|k| k.is_image()) {
+        let mut v: Vec<String> = IMAGES.iter().map(|s| s.to_string()).collect();
+        v.retain(|t| *t != ext);
+        return v;
+    }
+    let mut v: Vec<String> = Vec::new();
+    if matches!(ext.as_str(), "md" | "markdown") {
+        v.push("html".into());
+    }
+    for f in ["yaml", "json", "toml", "xml"] {
+        if f != ext && !(f == "yaml" && ext == "yml") {
+            v.push(f.into());
+        }
+    }
+    v.push(SAME.into());
+    v
+}
+
+/// `name.json` → `name.yaml`, next to the file.
+fn sibling(file: &str, to: &str) -> Option<String> {
+    if file == "-" {
+        return None;
+    }
+    let p = fast_core::path::absolute(Path::new(file));
+    let ext = if to == SAME {
+        ext_of(file)
+    } else {
+        to.to_string()
+    };
+    let mut out = p.with_extension(&ext);
+    if out == p {
+        let stem = p.file_stem()?.to_string_lossy().into_owned();
+        out = p.with_file_name(format!("{stem}.converted.{ext}"));
+    }
+    Some(out.display().to_string())
+}
+
+fn convert(args: &[String], ui: &mut dyn Ui) -> Res<i32> {
     let a = Args::parse(
         args,
         &["--to", "--from", "-o", "--output", "--encoding", "--eol"],
     )?;
     if let Some(u) = a.unknown(&["--to", "--from", "-o", "--output", "--encoding", "--eol"]) {
-        return Err(format!("unknown option {u}"));
+        return Err(format!("unknown option {u}").into());
     }
-    let [file] = a.pos.as_slice() else {
+    if a.pos.len() > 1 {
         return Err("usage: fast convert FILE --to FORMAT [-o OUT]".into());
-    };
-    let output = a.value("-o").or(a.value("--output"));
-    let to = a
+    }
+    let file = files_or_ask(ui, &a.pos, "usage: fast convert FILE --to FORMAT [-o OUT]")?.remove(0);
+    let mut output = a.value("-o").or(a.value("--output")).map(String::from);
+    let mut to = a
         .value("--to")
         .map(|t| t.trim_start_matches('.').to_ascii_lowercase())
         // From the output's name only when it names a format (not out.txt).
         .or_else(|| {
-            output.map(ext_of).filter(|e| {
+            output.as_deref().map(ext_of).filter(|e| {
                 Format::from_name(e).is_some_and(|f| f != Format::Html)
                     || IMAGES.contains(&e.as_str())
                     || (matches!(e.as_str(), "html" | "htm")
-                        && matches!(ext_of(file).as_str(), "md" | "markdown"))
+                        && matches!(ext_of(&file).as_str(), "md" | "markdown"))
             })
         });
-    let enc = match a.value("--encoding") {
+    let mut enc_name = a.value("--encoding").map(String::from);
+    let mut eol_name = a.value("--eol").map(str::to_ascii_lowercase);
+    ui.title(&format!("Convert {}", name_of(&file)));
+    let bytes = read(ui, &file)?;
+    let binary = fast_hex::detect(&bytes);
+
+    // Nothing says what to make: ask. A window shows all of it; a console
+    // asks a person only for the format.
+    if to.is_none() && enc_name.is_none() && eol_name.is_none() {
+        let choices = targets(&file, &bytes);
+        let image = binary.is_some_and(|k| k.is_image());
+        let mut asks = vec![ask(
+            "to",
+            "Convert to",
+            "--to",
+            Kind::Choice(choices.clone()),
+            choices.first().cloned(),
+            true,
+        )];
+        if !image {
+            let mut enc = vec!["as is".to_string()];
+            enc.extend(ENCODINGS.iter().map(|s| s.to_string()));
+            asks.push(ask(
+                "encoding",
+                "Encoding",
+                "--encoding",
+                Kind::Choice(enc),
+                None,
+                false,
+            ));
+            asks.push(ask(
+                "eol",
+                "Line endings",
+                "--eol",
+                Kind::Choice(vec!["as is".into(), "crlf".into(), "lf".into()]),
+                None,
+                false,
+            ));
+        }
+        let answers = ui.form(asks).ok_or(Stop::Cancelled)?;
+        let given = |i: usize| {
+            answers
+                .get(i)
+                .cloned()
+                .flatten()
+                .filter(|s| !s.is_empty() && s != "as is")
+        };
+        let Some(t) = given(0) else {
+            return Err("say what to make: --to FORMAT, --encoding ENC or --eol crlf|lf".into());
+        };
+        to = (t != SAME).then_some(t);
+        enc_name = given(1);
+        eol_name = given(2);
+    }
+    let enc = match &enc_name {
         Some(n) => Some(encoding_named(n).ok_or(format!(
             "unknown encoding {n} (utf-8, utf-8-bom, utf-16le, cp1251, cp1252)"
         ))?),
         None => None,
     };
-    let eol = match a.value("--eol").map(str::to_ascii_lowercase).as_deref() {
+    let eol = match eol_name.as_deref() {
         Some("crlf") | Some("windows") => Some(LineEnding::CrLf),
         Some("lf") | Some("unix") => Some(LineEnding::Lf),
-        Some(x) => return Err(format!("--eol is crlf or lf, not {x}")),
+        Some(x) => return Err(format!("--eol is crlf or lf, not {x}").into()),
         None => None,
     };
-    let bytes = read(file)?;
-    let binary = fast_hex::detect(&bytes);
+    let is_image =
+        binary.is_some_and(|k| k.is_image()) || to.as_deref().is_some_and(|t| IMAGES.contains(&t));
+
+    // Where to put it: an image always needs a file; text goes to the
+    // caller (stdout, the window) unless a file is named or chosen.
+    if output.is_none() {
+        let suggest = sibling(&file, to.as_deref().unwrap_or(SAME));
+        let label = if is_image {
+            "Save as"
+        } else {
+            "Save as (empty: show the result)"
+        };
+        let a = ask(
+            "output",
+            label,
+            "-o",
+            Kind::Path { save: true },
+            suggest,
+            is_image,
+        );
+        output = ask_one(ui, a)?;
+    }
 
     // Images: fast Pro's image editor does the work.
-    if binary.is_some_and(|k| k.is_image()) || to.as_deref().is_some_and(|t| IMAGES.contains(&t)) {
+    if is_image {
         let Some(to) = to.filter(|t| IMAGES.contains(&t.as_str())) else {
             return Err("images convert to png, ico or bmp: --to png".into());
         };
@@ -514,23 +744,19 @@ fn convert(args: &[String]) -> Result<i32, String> {
             return Err("an image needs an output file: -o FILE".into());
         };
         let data = f(&bytes, &to)?;
-        std::fs::write(
-            fast_core::path::verbatim(&fast_core::path::absolute(Path::new(output))),
-            data,
-        )
-        .map_err(|e| format!("{output}: {e}"))?;
+        write(ui, &output, &data)?;
         return Ok(OK);
     }
     if let Some(k) = binary {
-        return Err(format!("{file} is a {}, not text", k.describe()));
+        return Err(format!("{file} is a {}, not text", k.describe()).into());
     }
     let t = text_of(&bytes);
     let from_md = matches!(a.value("--from"), Some("md" | "markdown"))
-        || matches!(ext_of(file).as_str(), "md" | "markdown");
+        || matches!(ext_of(&file).as_str(), "md" | "markdown");
     // The converted text, with LF line breaks.
     let text: String = match to.as_deref() {
         Some("html" | "htm") if from_md => {
-            let stem = Path::new(file)
+            let stem = Path::new(&file)
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
@@ -540,8 +766,8 @@ fn convert(args: &[String]) -> Result<i32, String> {
             let to_format = Format::from_name(target).ok_or(format!(
                 "cannot convert to {target}: json, yaml, toml, xml, or html from Markdown"
             ))?;
-            let from = format_of(file, &t.text, a.value("--from"))?;
-            let v = parse_value(file, &t.text, from)?;
+            let from = format_of(&file, &t.text, a.value("--from"))?;
+            let v = parse_value(&file, &t.text, from)?;
             fast_data::write(&v, to_format).map_err(|e| e.to_string())?
         }
         None if enc.is_some() || eol.is_some() => t.text.clone(),
@@ -561,23 +787,121 @@ fn convert(args: &[String]) -> Result<i32, String> {
     });
     let lost = fast_text::unencodable(&text, encoding);
     if lost > 0 {
-        err(&format!(
+        ui.warn(&format!(
             "fast convert: {lost} character(s) cannot be stored in {} and are written as \"?\"",
             encoding.label()
         ));
     }
     let data = fast_text::encode(&text.replace('\n', "\r\n"), encoding, line_ending);
     match output {
-        Some(o) => std::fs::write(
-            fast_core::path::verbatim(&fast_core::path::absolute(Path::new(o))),
-            data,
-        )
-        .map_err(|e| format!("{o}: {e}"))?,
-        None => {
-            let mut so = std::io::stdout().lock();
-            let _ = so.write_all(&data);
-            let _ = so.flush();
-        }
+        Some(o) => write(ui, &o, &data)?,
+        None => ui.data(&data),
     }
     Ok(if lost > 0 { NO } else { OK })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fast_ui_model::{Event, Level, Reply, Script};
+
+    fn args(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn temp(name: &str, body: &str) -> (std::path::PathBuf, String) {
+        let dir = std::env::temp_dir().join(format!("fast-commands-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(name);
+        std::fs::write(&p, body).unwrap();
+        let s = p.display().to_string();
+        (p, s)
+    }
+
+    #[test]
+    fn convert_with_everything_named_asks_nothing() {
+        let (_, f) = temp("a.json", r#"{"a": 1}"#);
+        // A console answers an optional question with "not answered".
+        let mut ui = Script::answering([Reply::Answers(vec![None])]);
+        let code = run("convert", &args(&[&f, "--to", "yaml"]), &mut ui);
+        assert_eq!(code, OK);
+        assert_eq!(String::from_utf8(ui.output()).unwrap(), "a: 1\n");
+        let forms: Vec<_> = ui
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Form(a) => Some(a.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(forms.len(), 1, "only where to save, optional");
+        assert!(!forms[0][0].required);
+        assert!(forms[0][0].default.as_deref().unwrap().ends_with("a.yaml"));
+    }
+
+    #[test]
+    fn convert_asks_the_format_and_writes_the_chosen_file() {
+        let (p, f) = temp("b.json", r#"{"b": [1, 2]}"#);
+        let out = p.with_extension("toml");
+        let mut ui = Script::answering([
+            Reply::Answers(vec![Some("toml".into()), Some("as is".into()), None]),
+            Reply::Answers(vec![Some(out.display().to_string())]),
+        ]);
+        assert_eq!(run("convert", &args(&[&f]), &mut ui), OK);
+        assert!(std::fs::read_to_string(&out).unwrap().starts_with("b = ["));
+        assert!(ui.events.iter().any(|e| matches!(e, Event::Wrote(_))));
+        match &ui
+            .events
+            .iter()
+            .find(|e| matches!(e, Event::Form(_)))
+            .unwrap()
+        {
+            Event::Form(a) => {
+                assert!(a[0].required);
+                assert_eq!(a[0].flag, "--to");
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn convert_unanswered_format_is_an_error_and_cancel_stops() {
+        let (_, f) = temp("c.json", "{}");
+        let mut ui = Script::answering([Reply::Answers(vec![None, None, None])]);
+        assert_eq!(run("convert", &args(&[&f]), &mut ui), FAIL);
+        assert!(
+            ui.lines()
+                .iter()
+                .any(|(l, t)| *l == Level::Error && t.contains("--to"))
+        );
+        let mut ui = Script::answering([Reply::Cancel]);
+        assert_eq!(run("convert", &args(&[&f]), &mut ui), FAIL);
+        assert!(ui.lines().is_empty(), "cancelling says nothing");
+    }
+
+    #[test]
+    fn check_reports_as_data_and_reads_stdin_through_the_ui() {
+        let mut ui = Script::answering([Reply::Input(br#"{"a": }"#.to_vec())]);
+        assert_eq!(run("check", &args(&["-", "--as", "json"]), &mut ui), NO);
+        let report = String::from_utf8(ui.output()).unwrap();
+        assert!(report.starts_with("<stdin>: text"), "{report}");
+        assert!(report.contains("1 problem"));
+    }
+
+    #[test]
+    fn check_without_files_asks_for_one() {
+        let mut ui = Script::answering([Reply::Answers(vec![None])]);
+        assert_eq!(run("check", &[], &mut ui), FAIL);
+        assert!(ui.lines()[0].1.contains("name the files"));
+    }
+
+    #[test]
+    fn parse_takes_the_query_from_a_form_when_missing() {
+        let (_, f) = temp("d.json", r#"{"x": {"y": "z"}}"#);
+        let mut ui = Script::answering([Reply::Answers(vec![Some("x>y".into())])]);
+        assert_eq!(run("parse", &args(&[&f]), &mut ui), OK);
+        assert_eq!(ui.output(), b"z\n");
+        let mut ui = Script::answering([Reply::Answers(vec![None])]);
+        assert_eq!(run("parse", &args(&[&f, "x>q"]), &mut ui), NO);
+    }
 }

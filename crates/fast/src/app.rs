@@ -2124,7 +2124,10 @@ pub fn run(mut s: Settings, default_config: Option<PathBuf>) -> i32 {
             Mode::Markdown => {}
             Mode::Notes if notes_as_md => {}
             m if ext::feature(m).is_some() => {}
-            m if m.is_pro() && explicit => gate = Some(m),
+            // fcalc in fast Community says why, like an explicit --calc.
+            m if m.is_pro() && (explicit || s.profile == fast_core::Profile::Calc) => {
+                gate = Some(m)
+            }
             m => note = format!("{} is not built yet", m.title()),
         }
         s.mode = Mode::Text;

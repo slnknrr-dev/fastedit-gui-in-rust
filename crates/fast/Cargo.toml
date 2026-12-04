@@ -14,16 +14,12 @@ build = "build.rs"
 name = "fast"
 path = "src/lib.rs"
 
-# fast Community. Other editions are binaries that call `fast::main`
-# with their extensions.
+# fastw.exe, fast Community: always a window. Other editions are binaries
+# that call `fast::main` with their extensions. The console program,
+# fast.exe, is the fast-cli crate.
 [[bin]]
-name = "fast"
+name = "fastw"
 path = "src/main.rs"
-
-# The console companion: install it as fast.com next to fast.exe.
-[[bin]]
-name = "fastc"
-path = "src/console.rs"
 
 [dependencies]
 fast-core.workspace = true
@@ -32,6 +28,7 @@ fast-data = { path = "../fast-data" }
 fast-hex.workspace = true
 fast-text.workspace = true
 fast-tree.workspace = true
+fast-ui-model.workspace = true
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 
 windows-numerics = "0.101"

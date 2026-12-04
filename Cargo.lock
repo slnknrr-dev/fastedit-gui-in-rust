@@ -115,6 +115,7 @@ dependencies = [
  "fast-hex",
  "fast-text",
  "fast-tree",
+ "fast-ui-model",
  "pulldown-cmark",
  "windows",
  "windows-numerics",

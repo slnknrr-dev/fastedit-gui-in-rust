@@ -22,6 +22,8 @@ pub enum Profile {
     Code,
     /// Notes mode.
     Note,
+    /// The calc preview (fast Pro).
+    Calc,
     /// Reads `%APPDATA%\fast\config.toml`.
     Slow,
 }
@@ -40,6 +42,7 @@ impl Profile {
         match stem {
             "fcode" => Profile::Code,
             "fnote" => Profile::Note,
+            "fcalc" => Profile::Calc,
             "slow" => Profile::Slow,
             _ => Profile::Fast,
         }
@@ -50,6 +53,7 @@ impl Profile {
             Profile::Fast => "fast",
             Profile::Code => "fcode",
             Profile::Note => "fnote",
+            Profile::Calc => "fcalc",
             Profile::Slow => "slow",
         }
     }
@@ -342,6 +346,7 @@ impl Settings {
                 s.tree = true;
                 s.wrap = true;
             }
+            Profile::Calc => s.mode = Mode::Calc,
             Profile::Slow => {
                 s.highlight = true;
                 s.line_numbers = true;
@@ -638,7 +643,8 @@ fn apply_options(s: &mut Settings, args: &[String], files: bool) -> Result<(), S
         }
         match name {
             "--" => only_files = true,
-            "--no-config" => {}
+            // fast.exe waits for the window; the window itself has nothing to do.
+            "--no-config" | "--wait" => {}
             "--config" => {
                 value(&mut i)?;
             }
@@ -713,9 +719,20 @@ pub fn help_text(exe: &str) -> String {
         "fast {VERSION} — text, hex and image editor
 
 Usage: {exe} [OPTIONS] [FILE]...
-       {exe} check | parse | convert ...     (no window; see Commands)
+       {exe} check | parse | convert ...
 
-Commands (no window; run fastc.exe or fast.com from a console to wait for them)
+Programs
+  fastw.exe   The window: the editor, and every command in a window of its
+              own (a form for what is missing, progress, the result). It
+              works alone; renamed, it takes the name's profile.
+  fast.exe    The console: commands run here and wait, data on standard
+              output, messages on standard error, the exit code is the
+              command's. Files open in fastw.exe and the console is free at
+              once; --wait waits for the window (git config core.editor
+              \"fast --wait\"). It has no commands of its own: it uses the
+              fastw.exe next to it, or the first one in PATH.
+
+Commands
   check [--as LANG] [--quiet] FILE...
         What each file is (binary kind, image size, executable, or text with
         its encoding, line endings and language: by name, by its first line
@@ -734,7 +751,8 @@ Commands (no window; run fastc.exe or fast.com from a console to wait for them)
         Data: json yaml toml xml. Markdown to html. Images to png ico bmp
         [Pro]. Text: --encoding utf-8|utf-8-bom|utf-16le|cp1251|cp1252 and
         --eol re-encode it. Writes to OUT or to standard output.
-  FILE may be - for standard input.
+  FILE may be - for standard input. A missing FILE or format is asked for:
+  in a window always, in a console only when a person is at the terminal.
 
 Modes
   --text                      Plain text (default)
@@ -788,11 +806,13 @@ Config
 Other
   -V, --version
   -h, --help
+  --wait                      fast.exe: return when the window closes
 
-Profiles (by executable name: copy or rename the binary)
+Profiles (by executable name: copy or rename either program)
   fast     Plain editor. Reads no config, saves nothing.
   fcode    fast + file tree + highlighting
   fnote    Notes mode
+  fcalc    Calc preview                                      [Pro]
   slow     Reads %APPDATA%\\fast\\config.toml
 
 Environment
@@ -876,6 +896,8 @@ mod tests {
         assert_eq!(Profile::from_exe(r"C:\Tools\FCODE.EXE"), Profile::Code);
         assert_eq!(Profile::from_exe("fnote"), Profile::Note);
         assert_eq!(Profile::from_exe("slow.exe"), Profile::Slow);
+        assert_eq!(Profile::from_exe("FCALC.exe"), Profile::Calc);
+        assert_eq!(Profile::from_exe("fastw.exe"), Profile::Fast);
         assert_eq!(Profile::from_exe("notepad.exe"), Profile::Fast);
     }
 
