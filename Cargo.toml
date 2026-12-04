@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-default-members = ["crates/fast"]
+default-members = ["crates/fast", "crates/fast-cli"]
 
 [workspace.package]
 version = "0.1.0"
@@ -16,6 +16,7 @@ fast-core = { path = "crates/fast-core" }
 fast-hex = { path = "crates/fast-hex" }
 fast-text = { path = "crates/fast-text" }
 fast-tree = { path = "crates/fast-tree" }
+fast-ui-model = { path = "crates/fast-ui-model" }
 
 [profile.release]
 lto = true

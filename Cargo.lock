@@ -131,6 +131,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fast-cli"
+version = "0.1.0"
+dependencies = [
+ "embed-resource",
+ "fast-core",
+ "fast-ui-model",
+ "windows",
+]
+
+[[package]]
 name = "fast-core"
 version = "0.1.0"
 
