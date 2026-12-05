@@ -7,20 +7,32 @@ on:
 jobs:
   build:
     runs-on: windows-latest
+    strategy:
+      matrix:
+        # The usual build and the secure one (signed programs only, no
+        # .fastrc from the current folder, nothing from the network).
+        variant: [plain, secure]
+    env:
+      FEATURES: ${{ matrix.variant == 'secure' && '--features fast/secure,fast-cli/secure' || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
       - name: Format
+        if: matrix.variant == 'plain'
         run: cargo fmt --all --check
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets ${{ env.FEATURES }} -- -D warnings
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --workspace ${{ env.FEATURES }}
       - name: Build release
-        run: cargo build --release
+        run: cargo build --release ${{ env.FEATURES }}
+      # Unsigned: a release is signed by its maintainer, not by CI
+      # (tools/release.ps1).
       - uses: actions/upload-artifact@v4
         with:
-          name: fast
-          path: target/release/fast.exe
+          name: fast-win32-x64-${{ matrix.variant }}-unsigned
+          path: |
+            target/release/fastw.exe
+            target/release/fast.exe
