@@ -148,12 +148,30 @@ So the switches became: default — window targets without vsync;
 
 ## 9. Commands without a window
 
-`fast check | parse | convert` share the editor's lexers and an own data
-layer (JSON with positions in errors, TOML, YAML, strict XML, forgiving
-HTML, paths `a>b>0>c`, CSS selectors). A GUI-subsystem executable cannot
-make the console wait, so the build also makes a console companion,
-installed as `fast.com` beside `fast.exe`: `.com` is found first, runs
-commands itself and hands anything else to the window program.
+`fast check | parse | convert | verify` share the editor's lexers and an
+own data layer (JSON with positions in errors, TOML, YAML, strict XML,
+forgiving HTML, paths `a>b>0>c`, CSS selectors).
+
+Whether a shell waits for a program is decided by the PE subsystem flag,
+not by the program, so there are two executables with one role each:
+
+- **fastw.exe**, the window, does all the work and works alone. A command
+  in it gets a window of its own: a form for what is missing, progress, the
+  result.
+- **fast.exe**, the console, has no commands. It reads (does not run) the
+  candidate fastw.exe: not itself by file id, a window program by its PE
+  header, fast's manifest in a `.fastapi` section, the same protocol; then
+  runs `fastw --embed` over two pipes. A command reports through a small
+  vocabulary (title, progress, form, confirm, data, message, wrote) that
+  the window draws as forms and the console as stderr, stdout and prompts.
+- Loading fastw.exe with `LoadLibrary` and calling into it was rejected:
+  Windows does not run an executable's start-up when it is loaded as a
+  library, and Rust's runtime depends on it. A process and a protocol give
+  the same split with isolation.
+- fast.exe's manifest sets `consoleAllocationPolicy = detached` (Windows 11
+  24H2): started from Explorer it gets no console and hands over to the
+  window. Such a process does not inherit the terminal's console by itself
+  either; `AllocConsoleWithOptions(DEFAULT)` takes what the parent meant.
 
 ## 10. Open questions
 

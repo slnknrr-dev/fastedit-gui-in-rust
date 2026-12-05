@@ -77,24 +77,39 @@ fast convert notes.txt --encoding utf-8 --eol lf -o notes.txt
 `check` names binary files by their signature (image sizes, damaged PNG
 chunks, executable machine), and text files by encoding, line endings and
 language; JSON, TOML, YAML and XML are parsed fully, code gets a lexical
-check. Exit codes: 0 done, 1 problems found or nothing matched, 2 an error.
+check. `verify` tells an official release from a changed one. Exit codes:
+0 done, 1 problems found or nothing matched, 2 an error.
 
-Copy `fastc.exe` next to `fast.exe` as `fast.com`: then `fast …` in cmd or
-PowerShell runs in the console and waits, while `fast FILE` still opens the
-window.
+## Two programs
+
+| | `fastw.exe` | `fast.exe` |
+|---|---|---|
+| What it is | The window. Works alone. | The console. Needs `fastw.exe`. |
+| `fast FILE` | The editor | Opens the editor; the console is free at once |
+| `fast convert FILE` | A window: a form for what is missing, progress, the result (Copy, Save as, Show in folder) | Runs here and waits: data on standard output, messages on standard error, the command's exit code |
+| From Explorer, a shortcut, a context menu | Windows | Hands over to `fastw.exe`, no console window (Windows 11 24H2 and later) |
+
+`fast.exe` has no commands of its own: it uses the `fastw.exe` next to it,
+or the first one on `PATH`, and checks it first without running it.
+`fast --wait FILE` returns when the window closes, so
+`git config --global core.editor "fast --wait"` works. A missing file or
+format is asked for: always in a window, in a console only when a person is
+at the terminal, never in a script.
 
 ## Your way
 
-| Executable name | Behaviour |
-|-----------------|-----------|
+| Name | Behaviour |
+|------|-----------|
 | `fast` | Plain editor. Reads no config, saves nothing. |
 | `fcode` | fast + file tree + highlighting |
-| `fnote` | Notes mode |
+| `fnote` | Notes: CherryTree documents (KeePass in fast Pro) |
+| `fcalc` | Calc preview (fast Pro) |
 | `slow` | Reads `%APPDATA%\fast\config.toml` |
 
-Copy or rename `fast.exe` to choose. Options, environment variables and
-`.fastrc` files (beside fast.exe, in your profile folder, in the current
-folder) set the rest: `--theme dark`, `--font "Cascadia Mono:11"`,
+Copy or rename either program to choose (`fastw.exe` as `fnote.exe` is the
+notes window; `fast.exe` as `fnote.exe` is the same from the console).
+Options, environment variables and `.fastrc` files (beside the program, in
+your profile folder, in the current folder) set the rest: `--theme dark`, `--font "Cascadia Mono:11"`,
 `--enable-NAME` and `--disable-NAME` for views and features,
 `--disable-gpu` to draw with the CPU. `fast --help` lists everything.
 
@@ -104,10 +119,11 @@ folder) set the rest: `--theme dark`, `--font "Cascadia Mono:11"`,
 |---|:---:|:---:|
 | Text, code, hex, Markdown, tabs, split view | ✓ | ✓ |
 | File tree with git, ZIP and tar archives | ✓ | ✓ |
-| `fast check`, `parse`, `convert` | ✓ | ✓ |
+| `fast check`, `parse`, `convert`, `verify` | ✓ | ✓ |
+| Notes: CherryTree documents (.ctd, .ctb, .ctz, .ctx) | ✓ | ✓ |
+| Notes: KeePass databases (.kdbx) | | ✓ |
 | 7z, RAR and other archives (with 7-Zip, WinRAR) | | ✓ |
 | Calc preview: sums, currencies, dates | | ✓ |
-| Notes: KeePass databases, CherryTree documents | | ✓ |
 | Image editor: ICO and PNG; image conversion | | ✓ |
 | Git time travel: a file's history, restore a version | | ✓ |
 | Single-file export to Markdown or HTML | | ✓ |
@@ -129,8 +145,25 @@ Rust 1.85 or later, Windows 10 or later.
   cargo +stable-x86_64-pc-windows-gnu build --release
   ```
 
-The build makes `target\release\fast.exe` and `fastc.exe`.
+The build makes `target\release\fastw.exe` and `fast.exe`.
 Tests: `cargo test --workspace`. Contributions: [CONTRIBUTING.md](CONTRIBUTING.md).
+
+### Releases and the secure build
+
+Every release comes in two zips, each with `fastw.exe`, `fast.exe`,
+`SHA256SUMS` and its signature:
+
+- `fast-win32-x64.zip`, the usual build;
+- `fast-win32-x64-secure.zip`: `fast.exe` runs only an officially signed
+  `fastw.exe`; other programs (git) run only with a valid Authenticode
+  signature or from the system folder; no `.fastrc` from the current folder;
+  nothing from the network.
+
+`fast verify fast-win32-x64.zip` checks a download. Build the secure variant
+with `cargo build --release --features fast/secure,fast-cli/secure`; a
+self-built fast is an own build, and `FAST_RELEASE_KEY` (a public key, 64
+hex digits, at build time) lets it trust your own signatures
+([tools/release.ps1](tools/release.ps1), `fast-sign`).
 
 ## For developers
 
