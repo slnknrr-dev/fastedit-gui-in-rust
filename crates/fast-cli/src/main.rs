@@ -62,10 +62,16 @@ fn run() -> i32 {
     if start.console() && command {
         let path = gui.path.clone();
         let edition = gui.manifest.edition.clone();
+        let signature = gui.signature.describe();
+        let secure = if cfg!(feature = "secure") {
+            ", secure"
+        } else {
+            ""
+        };
         let code = embed::run(gui, &profile, &args);
         if VERSION_FLAGS.contains(&first) && code == OK {
             println!(
-                "console: {} {}\nwindow:  {} ({edition})",
+                "console: {} {}{secure}\nwindow:  {} ({edition}, {signature})",
                 me.as_deref()
                     .map(|p| p.display().to_string())
                     .unwrap_or_default(),

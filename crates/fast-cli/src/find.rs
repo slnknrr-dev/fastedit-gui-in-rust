@@ -34,6 +34,7 @@ pub struct Found {
     pub manifest: Manifest,
     /// Held open (shared for reading only) until the process starts.
     pub file: File,
+    pub signature: fast_sign::Status,
 }
 
 /// Where to look, in order, without duplicates.
@@ -108,10 +109,23 @@ pub fn check(p: &Path, me: Option<(u32, u32, u32)>) -> Result<Found, String> {
             manifest.api
         ));
     }
+    // A signature that does not match means changed or damaged: never run
+    // it. The secure build runs only official builds.
+    let signature = fast_sign::verify_exe(&bytes, &fast_sign::release_keys());
+    if matches!(signature, fast_sign::Status::Broken(_)) {
+        return Err(format!("{}: reinstall it", signature.describe()));
+    }
+    if cfg!(feature = "secure") && signature != fast_sign::Status::Signed {
+        return Err(format!(
+            "{}: this secure fast.exe runs only official builds",
+            signature.describe()
+        ));
+    }
     Ok(Found {
         path: p.to_path_buf(),
         manifest,
         file,
+        signature,
     })
 }
 

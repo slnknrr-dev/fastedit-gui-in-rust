@@ -4,7 +4,7 @@
 #![windows_subsystem = "windows"]
 
 // What fast.exe reads from this file before it runs it.
-fast_ui_model::manifest_section!("community", "check,parse,convert");
+fast_ui_model::manifest_section!("community", "check,parse,convert,verify");
 
 fn main() {
     std::hint::black_box(&FAST_API);

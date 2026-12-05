@@ -182,6 +182,7 @@ pub fn run(cmd: &str, args: &[String], ui: &mut dyn Ui) -> i32 {
         "check" => check(args, ui),
         "parse" => parse(args, ui),
         "convert" => convert(args, ui),
+        "verify" => verify(args, ui),
         _ => Err(Stop::Error(format!("unknown command {cmd}"))),
     };
     match r {
@@ -800,6 +801,119 @@ fn convert(args: &[String], ui: &mut dyn Ui) -> Res<i32> {
     Ok(if lost > 0 { NO } else { OK })
 }
 
+// ---------- verify ----------
+
+/// The files of a release: (name, bytes), from a folder or an archive.
+fn release_files(path: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let shown = path.display();
+    if path.is_dir() {
+        let mut v = Vec::new();
+        for e in std::fs::read_dir(path).map_err(|e| format!("{shown}: {e}"))? {
+            let e = e.map_err(|e| e.to_string())?;
+            if e.path().is_file() {
+                let b =
+                    std::fs::read(e.path()).map_err(|x| format!("{}: {x}", e.path().display()))?;
+                v.push((e.file_name().to_string_lossy().into_owned(), b));
+            }
+        }
+        return Ok(v);
+    }
+    let items = fast_archive::index(path).map_err(|e| format!("{shown}: {e}"))?;
+    // The release may sit in a folder inside the archive: take SHA256SUMS's.
+    let base = items
+        .iter()
+        .find(|i| !i.dir && (i.path == fast_sign::SUMS || i.path.ends_with("/SHA256SUMS")))
+        .map(|i| i.path[..i.path.len() - fast_sign::SUMS.len()].to_string())
+        .unwrap_or_default();
+    let mut v = Vec::new();
+    for i in items.iter().filter(|i| !i.dir) {
+        if let Some(name) = i.path.strip_prefix(&base).filter(|n| !n.contains('/')) {
+            let b = fast_archive::read_entry(path, &i.path).map_err(|e| format!("{shown}: {e}"))?;
+            v.push((name.to_string(), b.to_vec()));
+        }
+    }
+    Ok(v)
+}
+
+/// Is this an official fast release (a zip, its folder) or build (an exe)?
+fn verify(args: &[String], ui: &mut dyn Ui) -> Res<i32> {
+    let a = Args::parse(args, &[])?;
+    if let Some(u) = a.unknown(&[]) {
+        return Err(format!("unknown option {u}").into());
+    }
+    let paths = files_or_ask(
+        ui,
+        &a.pos,
+        "usage: fast verify RELEASE.zip|FOLDER|PROGRAM.exe",
+    )?;
+    ui.title(&match paths.as_slice() {
+        [p] => format!("Verify {}", name_of(p)),
+        v => format!("Verify {} files", v.len()),
+    });
+    let keys = fast_sign::release_keys();
+    let mut code = OK;
+    let mut report = String::new();
+    let bad = |code: &mut i32| {
+        if *code == OK {
+            *code = NO;
+        }
+    };
+    for p in &paths {
+        let path = fast_core::path::absolute(Path::new(p));
+        let exe = !path.is_dir() && ext_of(p) == "exe";
+        if exe {
+            let b = read(ui, p)?;
+            let st = fast_sign::verify_exe(&b, &keys);
+            report.push_str(&format!("{p}: {}\n", st.describe()));
+            if st != fast_sign::Status::Signed {
+                bad(&mut code);
+            }
+            continue;
+        }
+        let files = release_files(&path)?;
+        report.push_str(&format!("{p}\n"));
+        let get = |n: &str| files.iter().find(|f| f.0 == n).map(|f| f.1.as_slice());
+        let Some(sums) = get(fast_sign::SUMS) else {
+            report.push_str("  no SHA256SUMS: not a fast release\n");
+            bad(&mut code);
+            continue;
+        };
+        let sig = String::from_utf8_lossy(get(fast_sign::SUMS_SIG).unwrap_or_default());
+        let st = fast_sign::verify_sums(sums, &sig, &keys);
+        report.push_str(&format!("  {}: {}\n", fast_sign::SUMS, st.describe()));
+        if st != fast_sign::Status::Signed {
+            bad(&mut code);
+        }
+        for (name, want) in fast_sign::parse_sums(&String::from_utf8_lossy(sums)) {
+            let line = match get(&name) {
+                None => {
+                    bad(&mut code);
+                    "missing".to_string()
+                }
+                Some(b) if fast_sign::sha256_hex(b) != want => {
+                    bad(&mut code);
+                    "differs from SHA256SUMS".to_string()
+                }
+                Some(b) if name.to_ascii_lowercase().ends_with(".exe") => {
+                    match fast_sign::verify_exe(b, &keys) {
+                        fast_sign::Status::Unsigned => "OK".to_string(),
+                        s => {
+                            if matches!(s, fast_sign::Status::Broken(_)) {
+                                bad(&mut code);
+                            }
+                            format!("OK, {}", s.describe())
+                        }
+                    }
+                }
+                Some(_) => "OK".to_string(),
+            };
+            report.push_str(&format!("  {name}: {line}\n"));
+        }
+    }
+    ui.data(report.as_bytes());
+    Ok(code)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -903,5 +1017,43 @@ mod tests {
         assert_eq!(ui.output(), b"z\n");
         let mut ui = Script::answering([Reply::Answers(vec![None])]);
         assert_eq!(run("parse", &args(&[&f, "x>q"]), &mut ui), NO);
+    }
+}
+
+#[cfg(test)]
+mod verify_tests {
+    use super::*;
+    use fast_ui_model::Script;
+
+    #[test]
+    fn a_release_folder_is_checked_file_by_file() {
+        let dir = std::env::temp_dir().join(format!("fast-verify-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files = vec![
+            ("README.md".to_string(), b"hi".to_vec()),
+            ("LICENSE".to_string(), b"gpl".to_vec()),
+        ];
+        for (n, b) in &files {
+            std::fs::write(dir.join(n), b).unwrap();
+        }
+        let sums = fast_sign::sums(&files);
+        std::fs::write(dir.join(fast_sign::SUMS), &sums).unwrap();
+        // Signed by a key this build does not know: not official.
+        std::fs::write(
+            dir.join(fast_sign::SUMS_SIG),
+            fast_sign::sign_sums(sums.as_bytes(), &[9; 32]),
+        )
+        .unwrap();
+        let p = dir.display().to_string();
+        let mut ui = Script::default();
+        assert_eq!(run("verify", std::slice::from_ref(&p), &mut ui), NO);
+        let r = String::from_utf8(ui.output()).unwrap();
+        assert!(r.contains("does not know"), "{r}");
+        assert!(r.contains("README.md: OK"), "{r}");
+        std::fs::write(dir.join("LICENSE"), b"changed").unwrap();
+        let mut ui = Script::default();
+        run("verify", &[p], &mut ui);
+        let r = String::from_utf8(ui.output()).unwrap();
+        assert!(r.contains("LICENSE: differs"), "{r}");
     }
 }

@@ -24,6 +24,8 @@ mod tabbar;
 mod task;
 mod theme;
 mod tree;
+#[cfg_attr(not(feature = "secure"), allow(dead_code))]
+mod trust;
 
 use std::path::PathBuf;
 
@@ -43,6 +45,8 @@ pub(crate) fn wide(s: &str) -> Vec<u16> {
 /// window (`convert`, `check`, `parse`), help or version. Started by
 /// fast.exe as `fastw --embed`, it serves the console instead.
 pub fn main(extensions: &'static ext::Extensions) {
+    #[cfg(feature = "secure")]
+    fast_core::set_secure(trust::trusted_program);
     ext::install(extensions);
     if let Some(p) = extensions.archives {
         fast_archive::register(p);
@@ -95,7 +99,12 @@ pub fn main(extensions: &'static ext::Extensions) {
 }
 
 fn version_text() -> String {
-    format!("fast {VERSION} {}\n", edition())
+    let secure = if fast_core::secure() {
+        ", secure build"
+    } else {
+        ""
+    };
+    format!("fast {VERSION} {}{secure}\n", edition())
 }
 
 /// `fastw --embed`: run what fast.exe asks and send the events back down
@@ -193,13 +202,19 @@ pub(crate) fn show_in_folder(path: &std::path::Path) {
 }
 
 /// The .fastrc files that exist, least important first: beside the
-/// executable, in %UserProfile%, in the current folder.
+/// executable, in %UserProfile%, in the current folder. The secure build
+/// skips the current folder: opening someone's repository must not apply
+/// their settings.
 fn rc_files() -> Vec<(PathBuf, String)> {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(PathBuf::from));
     let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
-    let cwd = std::env::current_dir().ok();
+    let cwd = if fast_core::secure() {
+        None
+    } else {
+        std::env::current_dir().ok()
+    };
     fast_core::rc_paths(exe_dir, home, cwd)
         .into_iter()
         .filter_map(|p| std::fs::read_to_string(&p).ok().map(|t| (p, t)))

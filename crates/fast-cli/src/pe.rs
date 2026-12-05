@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Just enough of the PE format to judge an executable without running it:
-//! its subsystem, its sections, where an Authenticode signature starts.
+//! its subsystem and its sections. Signatures are fast-sign's.
 
 pub const SUBSYSTEM_GUI: u16 = 2;
 #[cfg(test)]
@@ -14,9 +14,6 @@ pub struct Section<'a> {
 pub struct Image<'a> {
     pub subsystem: u16,
     pub sections: Vec<Section<'a>>,
-    /// Where the Authenticode certificate table starts in the file, if any.
-    #[allow(dead_code)] // for the release signature, next
-    pub certificates: Option<usize>,
 }
 
 fn u16_at(b: &[u8], at: usize) -> Option<u16> {
@@ -41,15 +38,9 @@ pub fn parse(b: &[u8]) -> Option<Image<'_>> {
     let opt = coff + 20;
     let magic = u16_at(b, opt)?;
     let subsystem = u16_at(b, opt + 68)?;
-    // Data directory 4: the certificate table (a file offset, not an RVA).
-    let dirs = match magic {
-        0x10b => opt + 96,
-        0x20b => opt + 112,
-        _ => return None,
-    };
-    let cert_at = u32_at(b, dirs + 4 * 8)? as usize;
-    let cert_size = u32_at(b, dirs + 4 * 8 + 4)? as usize;
-    let certificates = (cert_at > 0 && cert_size > 0 && cert_at <= b.len()).then_some(cert_at);
+    if magic != 0x10b && magic != 0x20b {
+        return None;
+    }
     let table = opt + opt_size;
     let mut sections = Vec::with_capacity(count.min(96));
     for i in 0..count.min(96) {
@@ -71,7 +62,6 @@ pub fn parse(b: &[u8]) -> Option<Image<'_>> {
     Some(Image {
         subsystem,
         sections,
-        certificates,
     })
 }
 

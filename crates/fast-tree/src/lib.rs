@@ -191,9 +191,10 @@ impl Git {
         }
     }
 
-    /// Run git in `root`. `None` when git is missing or this is not a repository.
+    /// Run git in `root`. `None` when git is missing (or, in the secure
+    /// build, not signed) or this is not a repository.
     pub fn load(root: &Path) -> Option<Git> {
-        let mut cmd = std::process::Command::new("git");
+        let mut cmd = std::process::Command::new(fast_core::program("git")?);
         cmd.arg("-C").arg(root).args([
             "status",
             "--porcelain=v1",

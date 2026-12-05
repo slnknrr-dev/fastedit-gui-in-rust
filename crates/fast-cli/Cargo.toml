@@ -15,7 +15,12 @@ name = "fast"
 path = "src/main.rs"
 
 [dependencies]
+fast-sign = { path = "../fast-sign" }
 fast-ui-model.workspace = true
+
+[features]
+# The secure build: runs only an officially signed fastw.exe.
+secure = []
 
 [dependencies.windows]
 version = "0.101"

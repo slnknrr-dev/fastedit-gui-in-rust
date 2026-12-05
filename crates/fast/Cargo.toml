@@ -28,6 +28,7 @@ fast-data = { path = "../fast-data" }
 fast-hex.workspace = true
 fast-text.workspace = true
 fast-tree.workspace = true
+fast-sign = { path = "../fast-sign" }
 fast-ui-model.workspace = true
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 
@@ -54,6 +55,8 @@ features = [
   "Win32_System_Memory",
   "Win32_System_Ole",
   "Win32_System_Registry",
+  "Win32_Security_Cryptography",
+  "Win32_Security_WinTrust",
   "Win32_Storage_FileSystem",
   "Win32_Storage_Xps",
   "Win32_System_SystemInformation",
@@ -65,6 +68,11 @@ features = [
   "Win32_UI_Shell_Common",
   "Win32_UI_WindowsAndMessaging",
 ]
+
+[features]
+# The secure build: other programs only when signed, no .fastrc from the
+# current folder, nothing from the network (see fast_core::secure).
+secure = []
 
 [build-dependencies]
 fast-core.workspace = true

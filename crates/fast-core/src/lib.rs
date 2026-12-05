@@ -9,7 +9,10 @@ use std::path::PathBuf;
 pub mod icon;
 pub mod path;
 mod persist;
+mod programs;
+
 pub use persist::{command_line, look_pairs, update_config};
+pub use programs::{program, secure, set_secure};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -474,7 +477,7 @@ fn parse_bool(v: &str) -> Option<bool> {
 }
 
 /// Commands that run without a window (`fast check FILE`).
-pub const COMMANDS: [&str; 3] = ["check", "parse", "convert"];
+pub const COMMANDS: [&str; 4] = ["check", "parse", "convert", "verify"];
 
 #[derive(Debug, PartialEq)]
 pub enum Action {
@@ -751,6 +754,10 @@ Commands
         Data: json yaml toml xml. Markdown to html. Images to png ico bmp
         [Pro]. Text: --encoding utf-8|utf-8-bom|utf-16le|cp1251|cp1252 and
         --eol re-encode it. Writes to OUT or to standard output.
+  verify RELEASE.zip|FOLDER|PROGRAM.exe ...
+        Is it an official fast release: SHA256SUMS signed by a release key,
+        every file matching it, and the signature fastw.exe carries.
+        Exit code 0 official, 1 not (an own build, or changed).
   FILE may be - for standard input. A missing FILE or format is asked for:
   in a window always, in a console only when a person is at the terminal.
 
