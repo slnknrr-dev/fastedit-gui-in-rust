@@ -75,7 +75,8 @@ pub fn new_uuid() -> String {
     B64.encode(b)
 }
 
-fn times() -> Elem {
+/// A `Times` element, everything now.
+pub fn times() -> Elem {
     let now = time_now();
     let mut t = Elem::new("Times");
     for k in [
