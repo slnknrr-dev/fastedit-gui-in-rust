@@ -105,8 +105,45 @@ fn task(t: Task) -> i32 {
         cfg.pszFooter = PCWSTR(f.as_ptr());
     }
     let mut pressed = 0;
-    let _ = unsafe { TaskDialogIndirect(&cfg, Some(&mut pressed), None, None) };
+    match task_dialog_indirect() {
+        Some(f) => {
+            let _ = unsafe {
+                f(
+                    &cfg,
+                    &mut pressed,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            };
+        }
+        // Common Controls 5 (a binary without fast's manifest, such as a
+        // test): a message box says the same.
+        None => {
+            let text = [t.instruction, t.content].join("\n\n");
+            unsafe { MessageBoxW(Some(t.owner), &HSTRING::from(text), &title, MB_OK) };
+        }
+    }
     pressed
+}
+
+type TaskDialogIndirectFn = unsafe extern "system" fn(
+    *const TASKDIALOGCONFIG,
+    *mut i32,
+    *mut i32,
+    *mut windows::core::BOOL,
+) -> windows::core::HRESULT;
+
+/// TaskDialogIndirect exists only in Common Controls 6, which a binary
+/// gets through its manifest: looked up when needed, so a binary without
+/// one still starts.
+fn task_dialog_indirect() -> Option<TaskDialogIndirectFn> {
+    use windows::Win32::System::LibraryLoader::GetProcAddress;
+    use windows::core::s;
+    let m = unsafe { GetModuleHandleW(w!("comctl32.dll")) }.ok()?;
+    let f = unsafe { GetProcAddress(m, s!("TaskDialogIndirect")) }?;
+    Some(unsafe {
+        std::mem::transmute::<unsafe extern "system" fn() -> isize, TaskDialogIndirectFn>(f)
+    })
 }
 
 unsafe extern "system" fn task_callback(
@@ -138,7 +175,7 @@ pub fn pro_gate(owner: HWND, feature: &str) {
         title: "fast",
         instruction: &format!("{feature} is part of fast Pro"),
         content: "This build is fast Community, free software under the GNU Affero General \
-                  Public License. fast Pro adds the calc preview, notes (KeePass, CherryTree), \
+                  Public License. fast Pro adds the calc preview, KeePass databases in notes, \
                   the image editor, git time travel and single-file export.",
         expanded: None,
         footer: None,

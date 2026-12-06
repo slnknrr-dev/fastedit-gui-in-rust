@@ -766,7 +766,8 @@ Modes
   --hex                       Hex editor
   --md, --markdown            Markdown preview
   --calc                      Calc preview in split view        [Pro]
-  --notes                     Notes: .ctb .ctd .kdbx            [Pro]
+  --notes                     Notes: CherryTree (.ctd .ctb .ctz .ctx);
+                              KeePass (.kdbx)                   [Pro]
   --paint                     Image editor: .ico .png           [Pro]
   --time-travel               Git history in the file tree      [Pro]
   --mode MODE                 One of the above, without dashes

@@ -28,6 +28,7 @@ fast-data = { path = "../fast-data" }
 fast-hex.workspace = true
 fast-text.workspace = true
 fast-tree.workspace = true
+fast-notes = { path = "../fast-notes" }
 fast-sign = { path = "../fast-sign" }
 fast-ui-model.workspace = true
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }

@@ -17,6 +17,7 @@ mod forms;
 mod gpu;
 mod hexview;
 mod infobar;
+mod notes;
 mod preview;
 mod print;
 mod status;
@@ -50,6 +51,9 @@ pub fn main(extensions: &'static ext::Extensions) {
     ext::install(extensions);
     if let Some(p) = extensions.archives {
         fast_archive::register(p);
+    }
+    if let Some(v) = extensions.vault {
+        fast_notes::vault::register(v);
     }
     let mut argv = std::env::args();
     // The profile comes from argv[0], so a renamed copy or a link works.

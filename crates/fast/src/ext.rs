@@ -189,24 +189,32 @@ pub struct Extensions {
     /// More archive kinds in the file tree and Save As (7z, RAR).
     pub archives: Option<&'static dyn fast_archive::Provider>,
     pub license: Option<License>,
+    /// KeePass databases in notes ([`NOTES`] opens CherryTree by itself).
+    pub vault: Option<&'static fast_notes::vault::Provider>,
     /// Help → About: the license text and the components.
     pub about: &'static str,
     pub components: &'static str,
 }
 
+/// Notes: CherryTree documents, and KeePass databases with a [`Extensions::vault`].
+pub const NOTES: Feature = crate::notes::FEATURE;
+
 pub const COMMUNITY: Extensions = Extensions {
     edition: "Community",
-    features: &[],
+    features: &[NOTES],
     export: None,
     convert_image: None,
     archives: None,
     license: None,
+    vault: None,
     about: "Text and hex editor for Windows.\n© 2026 Yury Slinkin\n\n\
             This program is free software: you can redistribute it and modify it under the terms \
             of the GNU Affero General Public License, version 3 or any later version. \
             It comes with ABSOLUTELY NO WARRANTY.",
-    components: "fast, fast-core, fast-data, fast-hex, fast-text, fast-tree: AGPL-3.0-or-later\n\
-                 pulldown-cmark, toml, yaml-rust2 and others: MIT OR Apache-2.0\n\
+    components: "fast, fast-core, fast-data, fast-hex, fast-notes, fast-text, fast-tree: \
+                 AGPL-3.0-or-later\n\
+                 pulldown-cmark, toml, yaml-rust2, sevenz-rust2 and others: MIT OR Apache-2.0\n\
+                 SQLite (rusqlite): public domain and MIT\n\
                  windows: MIT OR Apache-2.0",
 };
 
