@@ -27,7 +27,11 @@ pub const SUMS: &str = "SHA256SUMS";
 pub const SUMS_SIG: &str = "SHA256SUMS.sig";
 
 /// Public keys of official fast releases (Ed25519, 32 bytes each).
-pub const RELEASE_KEYS: &[[u8; 32]] = &[];
+/// kid 1: the release key of slnknrr.xyz (/api/licensing/release, RELSIGN).
+pub const RELEASE_KEYS: &[[u8; 32]] = &[[
+    0x6c, 0xbc, 0x6c, 0x25, 0xa8, 0xbc, 0xcb, 0x1f, 0x80, 0x61, 0x37, 0x91, 0xae, 0x97, 0xe7, 0xf8,
+    0x5b, 0xe8, 0x10, 0x5f, 0x9b, 0x4c, 0x2f, 0x72, 0xfa, 0x68, 0x6c, 0xe8, 0x59, 0x21, 0x2e, 0xed,
+]];
 
 /// The keys this build trusts: the official ones and the build's own.
 pub fn release_keys() -> Vec<[u8; 32]> {
