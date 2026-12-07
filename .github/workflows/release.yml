@@ -1,0 +1,46 @@
+name: Release
+
+# A tag v* builds both variants, has slnknrr.xyz sign them and publishes a
+# GitHub Release. The release key never reaches GitHub: the job proves who
+# it is with its OIDC token, and the site signs only the hashes
+# (tools/release.ps1 -Signer). fast Pro (crates/fast-pro) also sends its
+# zips to the site as Pro files of the release.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  id-token: write
+
+env:
+  SIGNER: https://slnknrr.xyz/api/licensing
+  AUDIENCE: https://slnknrr.xyz
+  TOOL: fastedit
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test
+        run: cargo test --workspace
+      - name: Build, sign, pack
+        shell: pwsh
+        run: ./tools/release.ps1 -Signer $env:SIGNER -Audience $env:AUDIENCE
+      - name: GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME (Get-ChildItem dist/*.zip).FullName --title $env:GITHUB_REF_NAME --generate-notes
+      - name: Pro files on the site
+        if: hashFiles('crates/fast-pro/Cargo.toml') != ''
+        shell: pwsh
+        run: |
+          foreach ($z in Get-ChildItem dist/*.zip) {
+            $t = (Invoke-RestMethod -Uri "$env:ACTIONS_ID_TOKEN_REQUEST_URL&audience=$env:AUDIENCE" -Headers @{ Authorization = "bearer $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN" }).value
+            Invoke-RestMethod -Method Put -Uri "$env:SIGNER/release/pro/$env:TOOL/$env:GITHUB_REF_NAME/$($z.Name)" `
+              -Headers @{ Authorization = "Bearer $t" } -InFile $z.FullName -ContentType "application/zip"
+          }

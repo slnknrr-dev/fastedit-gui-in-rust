@@ -1,0 +1,7 @@
+{
+  "title": "fast",
+  "category": "Editors",
+  "summary": "A text, code and hex editor for Windows that starts like Notepad",
+  "platforms": ["windows-x64"],
+  "description": "One native executable: Win32, Direct2D and DirectWrite, nothing to install, files of hundreds of megabytes.\n\n- Notepad habits: encodings and line endings kept, Find and Replace, Go To, Print.\n- Tabs, a file tree with git status, split view, Markdown preview, a hex editor, archives as folders.\n- `fast check`, `fast parse` and `fast convert` in the console.\n\nTwo builds in every release: the usual one and **secure** (signed programs only, no `.fastrc` from the current folder, nothing from the network). `fast verify` checks a release against its signature."
+}

@@ -237,6 +237,69 @@ pub fn public_of(secret: &[u8; 32]) -> [u8; 32] {
     SigningKey::from_bytes(secret).verifying_key().to_bytes()
 }
 
+// ---------- signing elsewhere: the hash goes out, the signature comes back ----------
+//
+// A release can be signed by a key that never reaches the build machine (a
+// signing service): the build sends the hash with its context, the service
+// returns Ed25519 over `context ‖ hash` (the context ends with a zero byte).
+
+/// The context of an executable's signature, without its trailing zero.
+pub const FILE_CONTEXT_NAME: &str = "fast-release-1";
+/// The context of a `SHA256SUMS` signature, without its trailing zero.
+pub const SUMS_CONTEXT_NAME: &str = "fast-sums-1";
+
+/// What an executable's signature covers: the image hash (an old trailer
+/// is not part of it).
+pub fn exe_digest(b: &[u8]) -> Result<[u8; 32], String> {
+    let (checksum, entry, certs) = pe_fields(b).ok_or("not a Windows program")?;
+    if certs.is_some() {
+        return Err("already signed with Authenticode: sign here first, then with signtool".into());
+    }
+    let body = match find_trailer(b) {
+        Some(at) => &b[..at],
+        None => b,
+    };
+    Ok(image_digest(body, checksum, entry))
+}
+
+/// The executable with a signature made elsewhere; checked against the key
+/// before it is attached.
+pub fn attach_exe(b: &[u8], public: &[u8; 32], sig: &[u8; 64]) -> Result<Vec<u8>, String> {
+    let digest = exe_digest(b)?;
+    let body = match find_trailer(b) {
+        Some(at) => &b[..at],
+        None => b,
+    };
+    let key = VerifyingKey::from_bytes(public).map_err(|_| "not an Ed25519 public key")?;
+    key.verify(
+        &[FILE_CONTEXT, &digest].concat(),
+        &Signature::from_bytes(sig),
+    )
+    .map_err(|_| "the signature does not match this file and key")?;
+    let mut out = body.to_vec();
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&public[..8]);
+    out.extend_from_slice(sig);
+    out.extend_from_slice(&(body.len() as u64).to_le_bytes());
+    Ok(out)
+}
+
+/// The hash a `SHA256SUMS` signature covers.
+pub fn sums_digest(sums: &[u8]) -> [u8; 32] {
+    Sha256::digest(sums).into()
+}
+
+/// `SHA256SUMS.sig` for a signature made elsewhere; checked before it is written.
+pub fn sums_sig_line(sums: &[u8], public: &[u8; 32], sig: &[u8; 64]) -> Result<String, String> {
+    let key = VerifyingKey::from_bytes(public).map_err(|_| "not an Ed25519 public key")?;
+    key.verify(
+        &[SUMS_CONTEXT, &sums_digest(sums)[..]].concat(),
+        &Signature::from_bytes(sig),
+    )
+    .map_err(|_| "the signature does not match SHA256SUMS and the key")?;
+    Ok(format!("fastsig1 {} {}\n", hex(&public[..8]), hex(sig)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,6 +339,42 @@ mod tests {
         let mut changed = signed.clone();
         changed[0x300] ^= 1;
         assert!(matches!(verify_exe(&changed, &keys), Status::Broken(_)));
+    }
+
+    /// What a signing service does with the hash: Ed25519 over context ‖ 0 ‖ hash.
+    fn sign_elsewhere(context: &str, hash: &[u8; 32]) -> [u8; 64] {
+        let msg = [context.as_bytes(), &[0], hash].concat();
+        SigningKey::from_bytes(&SECRET).sign(&msg).to_bytes()
+    }
+
+    #[test]
+    fn signed_elsewhere_is_the_same_signature() {
+        let public = public_of(&SECRET);
+        let plain = exe(None);
+        let d = exe_digest(&plain).unwrap();
+        let attached = attach_exe(&plain, &public, &sign_elsewhere(FILE_CONTEXT_NAME, &d)).unwrap();
+        assert_eq!(attached, sign_exe(&plain, &SECRET).unwrap());
+        assert_eq!(exe_digest(&attached).unwrap(), d);
+        // a signature of another file, context or key is refused
+        assert!(attach_exe(&plain, &public, &sign_elsewhere(SUMS_CONTEXT_NAME, &d)).is_err());
+        assert!(attach_exe(&plain, &[1; 32], &sign_elsewhere(FILE_CONTEXT_NAME, &d)).is_err());
+        let sums = b"00  a.zip\n";
+        let line = sums_sig_line(
+            sums,
+            &public,
+            &sign_elsewhere(SUMS_CONTEXT_NAME, &sums_digest(sums)),
+        )
+        .unwrap();
+        assert_eq!(line, sign_sums(sums, &SECRET));
+        assert_eq!(verify_sums(sums, &line, &[public]), Status::Signed);
+        assert!(
+            sums_sig_line(
+                sums,
+                &public,
+                &sign_elsewhere(FILE_CONTEXT_NAME, &sums_digest(sums))
+            )
+            .is_err()
+        );
     }
 
     #[test]
