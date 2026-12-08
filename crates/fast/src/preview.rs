@@ -41,12 +41,17 @@ struct Res {
     link: ID2D1SolidColorBrush,
     code_bg: ID2D1SolidColorBrush,
     rule: ID2D1SolidColorBrush,
+    bg: ID2D1SolidColorBrush,
 }
 
 #[derive(Default)]
 struct Laid {
     layout: Option<IDWriteTextLayout>,
     marker: Option<IDWriteTextLayout>,
+    /// The box of a task list item: `Some(true)` when checked.
+    task: Option<bool>,
+    /// Baseline of the first line, from the top of the block.
+    baseline: f32,
     cells: Vec<IDWriteTextLayout>,
     /// Height of the block itself and the space below it.
     height: f32,
@@ -112,6 +117,16 @@ fn height(l: &IDWriteTextLayout) -> f32 {
     m.height
 }
 
+/// Baseline of the first line.
+fn baseline(l: &IDWriteTextLayout) -> Option<f32> {
+    let mut m = DWRITE_TEXT_METRICS::default();
+    unsafe { l.GetMetrics(&mut m) }.ok()?;
+    let mut lines = vec![DWRITE_LINE_METRICS::default(); m.lineCount.max(1) as usize];
+    let mut n = 0;
+    unsafe { l.GetLineMetrics(Some(&mut lines), &mut n) }.ok()?;
+    lines.first().map(|f| f.baseline)
+}
+
 const BODY: &str = "Segoe UI";
 
 impl Pv {
@@ -173,7 +188,10 @@ impl Pv {
         for (i, b) in blocks.iter().enumerate() {
             let mut l = Laid::default();
             let list = b.depth as f32 * LIST_STEP;
-            l.x = PAD + list + b.quote as f32 * QUOTE_STEP;
+            // A numbered task keeps its number, then the box: one more step.
+            let numbered_task = b.task.is_some() && b.marker.as_deref().is_some_and(|m| m != "•");
+            let extra = if numbered_task { LIST_STEP } else { 0.0 };
+            l.x = PAD + list + extra + b.quote as f32 * QUOTE_STEP;
             let avail = (w - l.x - PAD).max(60.0);
             let next_is_row = matches!(blocks.get(i + 1).map(|n| &n.kind), Some(Kind::Row { .. }));
             match &b.kind {
@@ -187,11 +205,23 @@ impl Pv {
                     l.gap = base * 0.6;
                 }
                 Kind::Text => {
-                    if let Some(m) = &b.marker {
+                    // A bullet gives way to the box; a number stays.
+                    if let Some(m) = b
+                        .marker
+                        .as_ref()
+                        .filter(|_| b.task.is_none() || numbered_task)
+                    {
                         l.marker = layout(m, &body, LIST_STEP);
                     }
-                    l.layout = self.styled(&b.runs, &body, avail, &mut l);
+                    l.task = b.task;
+                    // An empty item (`- [ ]`) is one empty line.
+                    l.layout = if b.runs.is_empty() {
+                        layout(" ", &body, avail)
+                    } else {
+                        self.styled(&b.runs, &body, avail, &mut l)
+                    };
                     l.height = l.layout.as_ref().map_or(base, height);
+                    l.baseline = l.layout.as_ref().and_then(baseline).unwrap_or(base);
                     l.gap = if b.marker.is_some() {
                         base * 0.3
                     } else {
@@ -297,9 +327,38 @@ impl Pv {
             link: brush(if lk.dark { 0x4493f8 } else { 0x0969da })?,
             code_bg: brush(mix(lk.bg, lk.fg, 0.07))?,
             rule: brush(mix(lk.bg, lk.fg, 0.2))?,
+            bg: brush(lk.bg)?,
             rt,
         });
         Some(())
+    }
+
+    /// The box of a task list item in the marker column starting at `x`,
+    /// sitting on the baseline `base_y` like a capital letter.
+    fn draw_box(&self, res: &Res, x: f32, base_y: f32, done: bool) {
+        let s = (self.base * 0.8).round();
+        let left = (x + (LIST_STEP - s) / 2.0 - 2.0).round();
+        let top = (base_y - s + 1.0).round();
+        let r = D2D1_ROUNDED_RECT {
+            rect: rect(left + 0.5, top + 0.5, left + s - 0.5, top + s - 0.5),
+            radiusX: 2.5,
+            radiusY: 2.5,
+        };
+        let rt = &res.rt;
+        unsafe {
+            if done {
+                rt.FillRoundedRectangle(&r, &res.link);
+                let p = |fx: f32, fy: f32| Vector2 {
+                    x: left + s * fx,
+                    y: top + s * fy,
+                };
+                let w = (s * 0.13).max(1.5);
+                rt.DrawLine(p(0.24, 0.52), p(0.43, 0.70), &res.bg, w, None);
+                rt.DrawLine(p(0.41, 0.71), p(0.77, 0.31), &res.bg, w, None);
+            } else {
+                rt.DrawRoundedRectangle(&r, &res.muted, 1.0, None);
+            }
+        }
     }
 
     fn paint(&mut self) {
@@ -423,10 +482,14 @@ impl Pv {
                                 }
                             }
                         }
+                        if let Some(done) = l.task {
+                            self.draw_box(&res, l.x - LIST_STEP, y + l.baseline, done);
+                        }
                         if let Some(m) = &l.marker {
+                            let back = if l.task.is_some() { 2.0 } else { 1.0 };
                             rt.DrawTextLayout(
                                 Vector2 {
-                                    x: l.x - LIST_STEP,
+                                    x: l.x - back * LIST_STEP,
                                     y,
                                 },
                                 m,

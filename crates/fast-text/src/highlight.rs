@@ -559,6 +559,47 @@ fn mime_types(t: &[u16]) -> Vec<Span> {
     l.out
 }
 
+/// The marker of a list item (`-`, `*`, `+`, `1.`, `1)`) and its task box
+/// (`[ ]`, `[x]`), at the start of the line.
+fn list_item(l: &mut Lexer) {
+    while l.at(0) == Some(' ') || l.at(0) == Some('\t') {
+        l.i += 1;
+    }
+    let s = l.i;
+    match l.at(0) {
+        Some('-' | '*' | '+') => l.i += 1,
+        Some(c) if c.is_ascii_digit() => {
+            while l.at(0).is_some_and(|c| c.is_ascii_digit()) && l.i - s < 9 {
+                l.i += 1;
+            }
+            if !matches!(l.at(0), Some('.' | ')')) {
+                l.i = s;
+                return;
+            }
+            l.i += 1;
+        }
+        _ => return,
+    }
+    if !matches!(l.at(0), Some(' ' | '\t') | None) {
+        // `-x`, `**bold**`, `3.14`: not a list.
+        l.i = s;
+        return;
+    }
+    l.push(s, Tok::Punct);
+    while l.at(0) == Some(' ') || l.at(0) == Some('\t') {
+        l.i += 1;
+    }
+    let b = l.i;
+    if l.at(0) == Some('[')
+        && matches!(l.at(1), Some(' ' | 'x' | 'X'))
+        && l.at(2) == Some(']')
+        && matches!(l.at(3), Some(' ' | '\t') | None)
+    {
+        l.i += 3;
+        l.push(b, Tok::Keyword);
+    }
+}
+
 fn markdown(t: &[u16], state: State) -> (Vec<Span>, State) {
     let mut l = Lexer::new(t);
     let trimmed = t.iter().skip_while(|&&u| ch(u) == ' ').map(|&u| ch(u));
@@ -582,6 +623,7 @@ fn markdown(t: &[u16], state: State) -> (Vec<Span>, State) {
         }
         _ => {}
     }
+    list_item(&mut l);
     while let Some(c) = l.at(0) {
         let s = l.i;
         if c == '`' {
@@ -589,8 +631,24 @@ fn markdown(t: &[u16], state: State) -> (Vec<Span>, State) {
             l.until("`");
             l.push(s, Tok::Code);
         } else if c == '[' {
-            if l.until("](") && l.until(")") {
+            // A link is `[text](target)`; any other bracket is text.
+            l.i += 1;
+            let mut depth = 1;
+            while let Some(c) = l.at(0) {
+                match c {
+                    '[' => depth += 1,
+                    ']' => depth -= 1,
+                    _ => {}
+                }
+                l.i += 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            if depth == 0 && l.at(0) == Some('(') && l.until(")") {
                 l.push(s, Tok::Function);
+            } else {
+                l.i = s + 1;
             }
         } else if (c == '*' || c == '_') && l.at(1) == Some(c) {
             l.i += 2;
@@ -741,6 +799,36 @@ mod tests {
         assert_eq!(st, 0);
         let (t, _) = toks(Language::Markdown, "# Title", 0);
         assert_eq!(t[0].1, Tok::Heading);
+    }
+
+    #[test]
+    fn markdown_task_lists() {
+        let (t, _) = toks(Language::Markdown, "- [ ] see `x` and **b**", 0);
+        assert_eq!(
+            t,
+            vec![
+                ("-".into(), Tok::Punct),
+                ("[ ]".into(), Tok::Keyword),
+                ("`x`".into(), Tok::Code),
+                ("**b**".into(), Tok::Keyword),
+            ]
+        );
+        let (t, _) = toks(Language::Markdown, "  12. [x] read [docs](https://d)", 0);
+        assert_eq!(
+            t,
+            vec![
+                ("12.".into(), Tok::Punct),
+                ("[x]".into(), Tok::Keyword),
+                ("[docs](https://d)".into(), Tok::Function),
+            ]
+        );
+        // Brackets that are not links leave the rest of the line alone.
+        let (t, _) = toks(Language::Markdown, "a [b] `c`", 0);
+        assert_eq!(t, vec![("`c`".into(), Tok::Code)]);
+        let (t, _) = toks(Language::Markdown, "**bold** -x 3.14", 0);
+        assert_eq!(t, vec![("**bold**".into(), Tok::Keyword)]);
+        let (t, _) = toks(Language::Markdown, "[a [b] c](u)", 0);
+        assert_eq!(t, vec![("[a [b] c](u)".into(), Tok::Function)]);
     }
 
     #[test]

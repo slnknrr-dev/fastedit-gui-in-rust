@@ -36,8 +36,10 @@ pub struct Block {
     pub depth: u8,
     /// Block quote nesting.
     pub quote: u8,
-    /// "•", "3.", "☐", "☑" for list items.
+    /// "•" or "3." for list items.
     pub marker: Option<String>,
+    /// A task list item: `Some(true)` when checked (`- [x]`).
+    pub task: Option<bool>,
     /// 0-based source line where the block starts.
     pub line: usize,
     /// Target of in-document links ("fn:label" for footnotes).
@@ -47,6 +49,32 @@ pub struct Block {
 impl Block {
     pub fn text(&self) -> String {
         self.runs.iter().map(|r| r.text.as_str()).collect()
+    }
+}
+
+#[derive(Default)]
+struct Pending {
+    marker: Option<String>,
+    task: Option<bool>,
+}
+
+impl Pending {
+    fn is_some(&self) -> bool {
+        self.marker.is_some() || self.task.is_some()
+    }
+
+    /// A new block that takes the pending marker and task box.
+    fn block(&mut self, kind: Kind, depth: u8, quote: u8, line: usize) -> Block {
+        Block {
+            kind,
+            runs: Vec::new(),
+            depth,
+            quote,
+            marker: self.marker.take(),
+            task: self.task.take(),
+            line,
+            anchor: None,
+        }
     }
 }
 
@@ -82,7 +110,8 @@ pub fn parse(src: &str) -> Vec<Block> {
     let mut style = Style::default();
     let mut lists: Vec<Option<u64>> = Vec::new();
     let mut quote = 0u8;
-    let mut marker: Option<String> = None;
+    // The marker and the task box of a list item whose block has not begun yet.
+    let mut marker = Pending::default();
     let mut in_code = false;
     let mut row: Option<(bool, Vec<Vec<Run>>)> = None;
     let mut in_head = false;
@@ -99,21 +128,11 @@ pub fn parse(src: &str) -> Vec<Block> {
         let line = line_of(range.start);
         last_line = line;
         let depth = lists.len() as u8;
-        let begin = |kind: Kind,
-                     cur: &mut Option<Block>,
-                     out: &mut Vec<Block>,
-                     marker: &mut Option<String>| {
-            flush(out, cur);
-            *cur = Some(Block {
-                kind,
-                runs: Vec::new(),
-                depth,
-                quote,
-                marker: marker.take(),
-                line,
-                anchor: None,
-            });
-        };
+        let begin =
+            |kind: Kind, cur: &mut Option<Block>, out: &mut Vec<Block>, marker: &mut Pending| {
+                flush(out, cur);
+                *cur = Some(marker.block(kind, depth, quote, line));
+            };
         match ev {
             Event::Start(Tag::Paragraph) => begin(Kind::Text, &mut cur, &mut out, &mut marker),
             Event::Start(Tag::Heading { level, .. }) => {
@@ -142,7 +161,12 @@ pub fn parse(src: &str) -> Vec<Block> {
                 }
                 flush(&mut out, &mut cur);
             }
-            Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item) => {
+            Event::End(TagEnd::Paragraph | TagEnd::Heading(_)) => flush(&mut out, &mut cur),
+            Event::End(TagEnd::Item) => {
+                // An item with nothing in it (`- [ ]`) still shows its marker.
+                if cur.is_none() && marker.is_some() {
+                    out.push(marker.block(Kind::Text, depth, quote, line));
+                }
                 flush(&mut out, &mut cur)
             }
             Event::Start(Tag::BlockQuote(_)) => {
@@ -163,7 +187,8 @@ pub fn parse(src: &str) -> Vec<Block> {
             }
             Event::Start(Tag::Item) => {
                 flush(&mut out, &mut cur);
-                marker = Some(match lists.last_mut() {
+                marker.task = None;
+                marker.marker = Some(match lists.last_mut() {
                     Some(Some(n)) => {
                         let m = format!("{n}.");
                         *n += 1;
@@ -172,13 +197,10 @@ pub fn parse(src: &str) -> Vec<Block> {
                     _ => "•".into(),
                 });
             }
-            Event::TaskListMarker(done) => {
-                let m = if done { "☑" } else { "☐" }.to_string();
-                match cur.as_mut() {
-                    Some(b) => b.marker = Some(m),
-                    None => marker = Some(m),
-                }
-            }
+            Event::TaskListMarker(done) => match cur.as_mut() {
+                Some(b) => b.task = Some(done),
+                None => marker.task = Some(done),
+            },
             Event::Rule => {
                 begin(Kind::Rule, &mut cur, &mut out, &mut marker);
                 flush(&mut out, &mut cur);
@@ -209,6 +231,7 @@ pub fn parse(src: &str) -> Vec<Block> {
                         depth,
                         quote,
                         marker: None,
+                        task: None,
                         line,
                         anchor: None,
                     });
@@ -335,6 +358,7 @@ pub fn parse(src: &str) -> Vec<Block> {
             depth: 0,
             quote: 0,
             marker: None,
+            task: None,
             line: last_line,
             anchor: None,
         });
@@ -371,7 +395,7 @@ fn push_run(
     cur: &mut Option<Block>,
     depth: u8,
     quote: u8,
-    marker: &mut Option<String>,
+    marker: &mut Pending,
     line: usize,
     in_code: bool,
 ) {
@@ -383,15 +407,7 @@ fn push_run(
     }
     if cur.is_none() {
         // Text of a tight list item comes without a paragraph.
-        *cur = Some(Block {
-            kind: Kind::Text,
-            runs: Vec::new(),
-            depth,
-            quote,
-            marker: marker.take(),
-            line,
-            anchor: None,
-        });
+        *cur = Some(marker.block(Kind::Text, depth, quote, line));
     }
     let b = cur.as_mut().unwrap();
     if in_code {
@@ -464,8 +480,42 @@ After.
         assert_eq!(m[0], (Some("1.".into()), 1, "one".into()));
         assert_eq!(m[1], (Some("2.".into()), 1, "two".into()));
         assert_eq!(m[2], (Some("•".into()), 2, "inner".into()));
-        assert_eq!(m[3].0.as_deref(), Some("☑"));
-        assert_eq!(m[4].0.as_deref(), Some("☐"));
+        assert_eq!((b[3].task, b[3].text().as_str()), (Some(true), "done"));
+        assert_eq!((b[4].task, b[4].text().as_str()), (Some(false), "todo"));
+        assert_eq!(b[3].marker.as_deref(), Some("•"));
+        assert_eq!(b[0].task, None);
+    }
+
+    #[test]
+    fn task_lists() {
+        let src = "- [ ]\n- [x] **b** `c`\n  - [ ] inner\n\n1. [ ] first\n2. [x] second\n\n* [ ] loose\n\n* [x] loose too\n";
+        let b = parse(src);
+        let m: Vec<(Option<&str>, Option<bool>, u8, String)> = b
+            .iter()
+            .map(|b| (b.marker.as_deref(), b.task, b.depth, b.text()))
+            .collect();
+        assert_eq!(
+            m,
+            [
+                (Some("•"), Some(false), 1, "".into()),
+                (Some("•"), Some(true), 1, "b c".into()),
+                (Some("•"), Some(false), 2, "inner".into()),
+                (Some("1."), Some(false), 1, "first".into()),
+                (Some("2."), Some(true), 1, "second".into()),
+                (Some("•"), Some(false), 1, "loose".into()),
+                (Some("•"), Some(true), 1, "loose too".into()),
+            ]
+        );
+        assert_eq!(b[0].line, 0);
+        assert_eq!(b[3].line, 4);
+    }
+
+    #[test]
+    fn brackets_that_are_not_tasks() {
+        let b = parse("- [link](u) after\n- [] empty\n\n[ ] not in a list\n");
+        assert_eq!((b[0].task, b[0].text().as_str()), (None, "link after"));
+        assert_eq!((b[1].task, b[1].text().as_str()), (None, "[] empty"));
+        assert_eq!((b[2].task, b[2].marker.as_deref()), (None, None));
     }
 
     #[test]
