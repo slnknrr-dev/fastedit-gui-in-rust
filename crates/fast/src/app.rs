@@ -33,6 +33,7 @@ mod id {
     pub const CLOSE_TAB: u16 = 112;
     pub const NEXT_TAB: u16 = 113;
     pub const PREV_TAB: u16 = 114;
+    pub const RESTART_ADMIN: u16 = 115;
     pub const OPEN: u16 = 103;
     pub const OPEN_FOLDER: u16 = 104;
     pub const SAVE: u16 = 105;
@@ -66,6 +67,7 @@ mod id {
     pub const STATUS_BAR: u16 = 404;
     pub const TREE: u16 = 405;
     pub const SPLIT: u16 = 406;
+    pub const TABS: u16 = 408;
     pub const MODE_TEXT: u16 = 410;
     pub const MODE_HEX: u16 = 411;
     pub const MODE_MD: u16 = 412;
@@ -501,6 +503,13 @@ fn build_menu() -> (HMENU, HMENU, HMENU) {
     item(f, id::SAVE, "&Save\tCtrl+S", true);
     item(f, id::SAVE_AS, "Save &As...\tCtrl+Shift+S", true);
     sep(f);
+    item(
+        f,
+        id::RESTART_ADMIN,
+        "&Restart as Administrator",
+        !elevated(),
+    );
+    sep(f);
     let ex = popup(f, "&Export");
     let export = ext::get().export.is_some();
     let export_on = ext::enabled("export");
@@ -557,6 +566,7 @@ fn build_menu() -> (HMENU, HMENU, HMENU) {
     item(z, id::ZOOM_OUT, "Zoom &Out\tCtrl+Minus", true);
     item(z, id::ZOOM_RESET, "&Restore Default Zoom\tCtrl+0", true);
     item(v, id::STATUS_BAR, "&Status Bar", true);
+    item(v, id::TABS, "T&abs", true);
     item(v, id::TREE, "File &Tree\tCtrl+B", true);
     item(v, id::LINE_NUMBERS, "&Line Numbers", true);
     item(v, id::SPLIT, "S&plit View\tCtrl+\\", true);
@@ -687,6 +697,7 @@ impl App {
         check(id::LINE_NUMBERS, self.s.line_numbers);
         check(id::SPLIT, self.s.split);
         check(id::TREE, self.s.tree);
+        check(id::TABS, self.s.tabs);
         let mode = if let Some((m, _)) = &self.d.view {
             mode_cmd(*m)
         } else if self.d.hex {
@@ -829,14 +840,15 @@ impl App {
 
     fn update_title(&mut self) {
         let title = format!(
-            "{}{} - {}{}",
+            "{}{} - {}{}{}",
             if self.is_dirty() { "*" } else { "" },
             self.name(),
             self.s.profile.name(),
             match crate::edition() {
                 "Community" => String::new(),
                 e => format!(" {e}"),
-            }
+            },
+            if elevated() { " (Administrator)" } else { "" }
         );
         if title != self.shown_title {
             let _ = unsafe { SetWindowTextW(self.hwnd, &HSTRING::from(&title)) };
@@ -1629,6 +1641,7 @@ fn on_command(hwnd: HWND, cmd: u16) {
                 });
             }
             id::NEW_WINDOW => spawn(None),
+            id::RESTART_ADMIN => restart_as_admin(hwnd),
             id::OPEN => {
                 if tabs_on() || confirm_discard(hwnd) {
                     if let Some(p) = dialogs::open_file(hwnd) {
@@ -1769,6 +1782,9 @@ fn on_command(hwnd: HWND, cmd: u16) {
             id::ZOOM_RESET => zoom(0),
             id::STATUS_BAR => {
                 with(|a| a.set_status_visible(!a.s.status_bar));
+            }
+            id::TABS => {
+                with(|a| a.set_tabs(!a.s.tabs));
             }
             id::MODE_TEXT => {
                 if close_view(hwnd) {
@@ -2179,6 +2195,7 @@ pub fn run(mut s: Settings, default_config: Option<PathBuf>) -> i32 {
             note = format!("{} settings ignored: see Help → About", s.warnings.len());
         }
         let files = std::mem::take(&mut s.files);
+        let restore = s.restore.take();
         let readonly = s.readonly;
 
         APP.with(|a| {
@@ -2233,6 +2250,9 @@ pub fn run(mut s: Settings, default_config: Option<PathBuf>) -> i32 {
             } else {
                 spawn(Some(more));
             }
+        }
+        if let Some(file) = restore {
+            restore_session(hwnd, &file);
         }
         if start_hex {
             with(|a| a.set_hex(true));
@@ -2734,6 +2754,35 @@ impl App {
         self.after_switch();
     }
 
+    /// View → Tabs. Off only with one document open: the others have no
+    /// window to go to.
+    fn set_tabs(&mut self, on: bool) {
+        if on == self.s.tabs {
+            return;
+        }
+        if !on && self.docs.len() > 1 {
+            self.flash = "Close the other tabs to turn tabs off".into();
+            self.flash_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(4));
+            self.update_status();
+            return;
+        }
+        self.s.tabs = on;
+        TABS_ON.set(on);
+        if on {
+            TABS.set(crate::tabbar::create(self.hwnd).0 as usize);
+            let tl = look_of(&self.s, self.dark);
+            crate::tabbar::set_colors(tl.fg, tl.bg, tl.dark);
+            self.refresh_tabs();
+        } else {
+            let strip = h(TABS.replace(0));
+            if !strip.is_invalid() {
+                let _ = unsafe { DestroyWindow(strip) };
+            }
+        }
+        self.sync_menus();
+        layout(self.hwnd);
+    }
+
     /// A new empty tab after the active one.
     fn new_tab(&mut self) {
         let e = self.new_editor();
@@ -2782,4 +2831,229 @@ impl App {
             None => false,
         }
     }
+}
+
+// ---------- restart as administrator ----------
+
+/// The process runs elevated (UAC "Run as administrator").
+fn elevated() -> bool {
+    static ADMIN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ADMIN.get_or_init(|| unsafe { windows::Win32::UI::Shell::IsUserAnAdmin() }.as_bool())
+}
+
+fn encoding_name(e: Encoding) -> &'static str {
+    match e {
+        Encoding::Utf8 => "utf-8",
+        Encoding::Utf8Bom => "utf-8-bom",
+        Encoding::Utf16Le => "utf-16le",
+        Encoding::Windows1251 => "cp1251",
+        Encoding::Windows1252 => "cp1252",
+    }
+}
+
+fn encoding_of(n: &str) -> Encoding {
+    [
+        Encoding::Utf8Bom,
+        Encoding::Utf16Le,
+        Encoding::Windows1251,
+        Encoding::Windows1252,
+    ]
+    .into_iter()
+    .find(|e| encoding_name(*e) == n)
+    .unwrap_or(Encoding::Utf8)
+}
+
+impl App {
+    /// Every tab, unsaved text included. `Err`: tabs whose changes cannot
+    /// move to another process (hex edits, a feature's own document).
+    fn session(&self) -> Result<fast_core::session::Session, Vec<String>> {
+        use fast_core::session::{Doc as SDoc, Session};
+        let mut out = Session::default();
+        let mut stuck = Vec::new();
+        for (i, slot) in self.docs.iter().enumerate() {
+            let d = slot.as_ref().unwrap_or(&self.d);
+            if i == self.active {
+                out.active = out.docs.len();
+            }
+            if d.is_pristine() {
+                continue;
+            }
+            let view_dirty = d.view.as_ref().is_some_and(|(_, v)| v.modified());
+            let bytes_dirty = if d.hex {
+                hexview::modified(d.hexview) || d.dirty_before_hex || d.bin_dirty
+            } else {
+                d.binary.is_some() && d.bin_dirty
+            };
+            if view_dirty || bytes_dirty {
+                stuck.push(d.name());
+                continue;
+            }
+            let plain = d.binary.is_none() && d.view.is_none() && !d.hex;
+            let dirty = plain && modified(d.edit);
+            let missing = d.path.as_ref().is_none_or(|p| !fast_archive::exists(p));
+            out.docs.push(SDoc {
+                path: d.path.clone(),
+                text: (plain && (dirty || missing)).then(|| get_text(d.edit)),
+                dirty,
+                encoding: encoding_name(d.encoding).into(),
+                eol: match d.line_ending {
+                    LineEnding::CrLf => "crlf",
+                    LineEnding::Lf => "lf",
+                }
+                .into(),
+                hex: d.hex,
+                md: d.md_preview,
+            });
+        }
+        out.active = out.active.min(out.docs.len().saturating_sub(1));
+        if stuck.is_empty() {
+            Ok(out)
+        } else {
+            Err(stuck)
+        }
+    }
+
+    /// A document of a session, in the active tab.
+    fn restore_doc(&mut self, doc: &fast_core::session::Doc) {
+        self.new_doc();
+        self.d.path = doc.path.clone();
+        self.d.language = doc
+            .path
+            .as_deref()
+            .map_or(Language::Plain, Language::from_path);
+        self.d.encoding = encoding_of(&doc.encoding);
+        self.d.line_ending = if doc.eol == "lf" {
+            LineEnding::Lf
+        } else {
+            LineEnding::CrLf
+        };
+        set_text(self.d.edit, doc.text.as_deref().unwrap_or(""));
+        set_modified(self.d.edit, doc.dirty);
+        self.sync_menus();
+        self.update_status();
+    }
+}
+
+/// File → Restart as Administrator: the same window, elevated, with every
+/// tab and its unsaved text. This one closes once the new one is started.
+fn restart_as_admin(hwnd: HWND) {
+    use windows::Win32::UI::Shell::{
+        SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
+    };
+    let session = match with(|a| a.session()) {
+        Some(Ok(s)) => s,
+        Some(Err(names)) => {
+            dialogs::error(
+                Some(hwnd),
+                &format!(
+                    "Save or undo the changes in these first; they cannot move to a new window:\n\n{}",
+                    names.join("\n")
+                ),
+            );
+            return;
+        }
+        None => return,
+    };
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let file =
+        std::env::temp_dir().join(format!("fast-session-{}-{stamp}.txt", std::process::id()));
+    if let Err(e) = std::fs::write(&file, session.encode()) {
+        dialogs::error(
+            Some(hwnd),
+            &format!("Cannot write {}:\n{e}", file.display()),
+        );
+        return;
+    }
+    let Some(params) = with(|a| fast_core::session::restart_parameters(&a.s, &file)) else {
+        return;
+    };
+    let exe = match std::env::current_exe() {
+        Ok(p) => HSTRING::from(p.as_os_str()),
+        Err(_) => return,
+    };
+    let params = HSTRING::from(params);
+    let dir = std::env::current_dir()
+        .map(|d| HSTRING::from(d.as_os_str()))
+        .unwrap_or_default();
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        hwnd,
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(exe.as_ptr()),
+        lpParameters: PCWSTR(params.as_ptr()),
+        lpDirectory: PCWSTR(dir.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    match unsafe { ShellExecuteExW(&mut info) } {
+        // Everything went with the session: close without asking.
+        Ok(()) => {
+            let _ = unsafe { DestroyWindow(hwnd) };
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&file);
+            // "No" in the UAC prompt: stay as we are.
+            if e.code() != ERROR_CANCELLED.to_hresult() {
+                dialogs::error(
+                    Some(hwnd),
+                    &format!("Cannot restart as administrator:\n{}", e.message()),
+                );
+            }
+        }
+    }
+}
+
+/// `--restore-session FILE`: the tabs a restarting window left. The file
+/// is deleted once read.
+fn restore_session(hwnd: HWND, file: &Path) {
+    let bytes = std::fs::read(file);
+    let _ = std::fs::remove_file(file);
+    let session = match bytes
+        .map_err(|e| e.to_string())
+        .and_then(|b| fast_core::session::Session::decode(&b))
+    {
+        Ok(s) => s,
+        Err(e) => {
+            dialogs::error(
+                Some(hwnd),
+                &format!("Cannot open the documents of {}:\n{e}", file.display()),
+            );
+            return;
+        }
+    };
+    // Several documents need tabs, whatever the profile says.
+    if session.docs.len() > 1 && !tabs_on() {
+        with(|a| a.set_tabs(true));
+    }
+    let mut first = true;
+    for doc in &session.docs {
+        let on_disk =
+            doc.text.is_none() && doc.path.as_ref().is_some_and(|p| fast_archive::exists(p));
+        if on_disk {
+            if let Some(p) = &doc.path {
+                open_path(hwnd, p);
+            }
+        } else {
+            with(|a| {
+                if !first && !a.d.is_pristine() {
+                    a.new_tab();
+                }
+                a.restore_doc(doc);
+            });
+        }
+        first = false;
+        with(|a| {
+            if doc.hex && !a.d.hex {
+                a.set_hex(true);
+            }
+            a.d.md_preview = doc.md;
+        });
+    }
+    with(|a| {
+        a.switch_to(session.active);
+        a.refresh_tabs();
+    });
 }

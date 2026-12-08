@@ -10,6 +10,7 @@ pub mod icon;
 pub mod path;
 mod persist;
 mod programs;
+pub mod session;
 
 pub use persist::{command_line, look_pairs, update_config};
 pub use programs::{program, secure, set_secure};
@@ -19,7 +20,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Behaviour chosen by the executable name: copy or rename the binary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Profile {
-    /// Plain editor. Reads no config, saves nothing.
+    /// Plain editor, one document per window. Reads no config, saves nothing.
     Fast,
     /// fast + file tree + highlighting.
     Code,
@@ -255,6 +256,8 @@ pub struct Settings {
     /// Features switched off with --disable-NAME (names from [`FEATURES`]).
     pub disabled: Vec<String>,
     pub gpu: Gpu,
+    /// `--restore-session FILE`: documents a restarting window left.
+    pub restore: Option<PathBuf>,
 }
 
 /// What the GPU does (--enable-gpu, --disable-gpu, --enable-gpu-igpu).
@@ -336,9 +339,11 @@ impl Settings {
             warnings: Vec::new(),
             disabled: Vec::new(),
             gpu: Gpu::default(),
+            restore: None,
         };
         match profile {
-            Profile::Fast => {}
+            // One document per window, as Notepad was; --enable-tabs for tabs.
+            Profile::Fast => s.tabs = false,
             Profile::Code => {
                 s.highlight = true;
                 s.line_numbers = true;
@@ -648,6 +653,7 @@ fn apply_options(s: &mut Settings, args: &[String], files: bool) -> Result<(), S
             "--" => only_files = true,
             // fast.exe waits for the window; the window itself has nothing to do.
             "--no-config" | "--wait" => {}
+            "--restore-session" if files => s.restore = Some(PathBuf::from(value(&mut i)?)),
             "--config" => {
                 value(&mut i)?;
             }
@@ -815,10 +821,13 @@ Other
   -V, --version
   -h, --help
   --wait                      fast.exe: return when the window closes
+  --restore-session FILE      Open the documents of File → Restart as
+                              Administrator and delete FILE
 
 Profiles (by executable name: copy or rename either program)
-  fast     Plain editor. Reads no config, saves nothing.
-  fcode    fast + file tree + highlighting
+  fast     Plain editor, one document per window (--enable-tabs for
+           tabs). Reads no config, saves nothing.
+  fcode    fast + tabs + file tree + highlighting
   fnote    Notes mode
   fcalc    Calc preview                                      [Pro]
   slow     Reads %APPDATA%\\fast\\config.toml
@@ -914,6 +923,15 @@ mod tests {
         let s = settings(run("fcode.exe", &["a.js"], &[], None));
         assert!(s.highlight && s.tree);
         assert_eq!(s.files, vec![PathBuf::from("a.js")]);
+    }
+
+    #[test]
+    fn tabs_off_in_fast_only() {
+        assert!(!settings(run("fast.exe", &[], &[], None)).tabs);
+        assert!(settings(run("fast.exe", &["--enable-tabs"], &[], None)).tabs);
+        assert!(settings(run("fast.exe", &[], &[("FAST_ENABLE", "tabs")], None)).tabs);
+        assert!(settings(run("fcode.exe", &[], &[], None)).tabs);
+        assert!(settings(run("slow.exe", &[], &[], None)).tabs);
     }
 
     #[test]

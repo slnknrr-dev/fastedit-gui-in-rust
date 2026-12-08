@@ -58,11 +58,21 @@ pub fn look_pairs(s: &Settings) -> Vec<(&'static str, Option<String>)> {
 
 /// The command line that opens a window like this one.
 pub fn command_line(s: &Settings) -> String {
+    let mut out = format!("{}.exe", s.profile.name());
+    for x in options(s) {
+        out.push(' ');
+        out.push_str(&quote(&x));
+    }
+    out
+}
+
+/// The options of [`command_line`], one argument each, unquoted.
+pub(crate) fn options(s: &Settings) -> Vec<String> {
     let d = Settings::for_profile(s.profile);
     let mut a: Vec<String> = Vec::new();
     let mut opt = |name: &str, value: String| {
         a.push(format!("--{name}"));
-        a.push(quote(&value));
+        a.push(value);
     };
     if s.theme != d.theme {
         opt("theme", theme(s.theme).into());
@@ -113,18 +123,18 @@ pub fn command_line(s: &Settings) -> String {
     );
     flag(s.wrap, d.wrap, "--wrap", "--no-wrap");
     flag(s.tree, d.tree, "--tree", "--no-tree");
+    flag(s.tabs, d.tabs, "--enable-tabs", "--disable-tabs");
+    flag(s.split, d.split, "--split", "--no-split");
+    for f in s.disabled.iter().filter(|f| !d.disabled.contains(f)) {
+        a.push(format!("--disable-{f}"));
+    }
     if !s.status_bar && d.status_bar {
         a.push("--no-status-bar".into());
     }
     if s.readonly {
         a.push("--readonly".into());
     }
-    let mut out = format!("{}.exe", s.profile.name());
-    for x in a {
-        out.push(' ');
-        out.push_str(&x);
-    }
-    out
+    a
 }
 
 /// Rewrite `key = value` lines of a config file: replace existing keys,
@@ -178,6 +188,10 @@ mod tests {
             command_line(&s),
             "fcode.exe --font \"Cascadia Mono:12\" --caption #008b8b --disable-highlight"
         );
+        let mut s = Settings::for_profile(Profile::Fast);
+        assert_eq!(command_line(&s), "fast.exe");
+        s.tabs = true;
+        assert_eq!(command_line(&s), "fast.exe --enable-tabs");
     }
 
     #[test]

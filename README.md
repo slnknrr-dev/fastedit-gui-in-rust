@@ -13,7 +13,8 @@ DirectWrite, nothing to install, files of hundreds of megabytes.
 - **Instant.** A native window, no runtime, no Electron. Opening a 300 MB
   file takes about half a second.
 - **Notepad habits.** Ctrl+N, Ctrl+S, Find and Replace, Go To, Print; the
-  file's encoding and line endings are kept as they were.
+  file's encoding and line endings are kept as they were. File → Restart as
+  Administrator reopens the window elevated, with every tab and unsaved change.
 - **More than Notepad when you want it.** Tabs, file tree with git status,
   split view, Markdown preview, hex editor, archives as folders.
 - **Also without a window.** `fast check`, `fast parse` and `fast convert`
@@ -100,8 +101,8 @@ at the terminal, never in a script.
 
 | Name | Behaviour |
 |------|-----------|
-| `fast` | Plain editor. Reads no config, saves nothing. |
-| `fcode` | fast + file tree + highlighting |
+| `fast` | Plain editor, one document per window (View → Tabs or `--enable-tabs` for tabs). Reads no config, saves nothing. |
+| `fcode` | fast + tabs + file tree + highlighting |
 | `fnote` | Notes: CherryTree documents (KeePass in fast Pro) |
 | `fcalc` | Calc preview (fast Pro) |
 | `slow` | Reads `%APPDATA%\fast\config.toml` |
